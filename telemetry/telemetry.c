@@ -1,9 +1,27 @@
 /*
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
+ *
  * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * telemetry.c - standalone loadable Telemetry Sparkline desktop widget (.tsp).
+ *
+ * telemetry.c - Telemetry history and sparkline
+ *
+ * Keeps recent timing samples and a configured data series in circular
+ * buffers. Draws the selected series and its summary values.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
+
 #include "widget_sdk_util.h"
+
+/*---------------------------------------------------------------------------*/
+/* CONSTANTS                                                                 */
+/*---------------------------------------------------------------------------*/
 
 #define TELE_W          284
 #define TELE_H          232
@@ -11,25 +29,34 @@
 #define TELE_STORE_PATH "/data/ts/telemetry"
 #define TELE_POLL_US    500000
 
+/*---------------------------------------------------------------------------*/
+/* PRIVATE TYPES                                                             */
+/*---------------------------------------------------------------------------*/
+
 typedef struct {
     int  data[TELE_SAMPLES];
     int  count;
-    int  head;
+    int  head;   /**< Next slot to overwrite */
     char label[24];
     char unit[12];
 } tele_series_t;
 
 typedef struct {
     wsdk_win_t    win;
-    int           channel;    /* 0=cadence, 1=custom */
+    int           channel;        /**< 0=cadence, 1=custom */
     int64_t       last_sample_us;
     int64_t       prev_tick_us;
-    int64_t       last_poll_us;
-    uint32_t      cfg_stamp;
-    tele_series_t live;
-    tele_series_t custom;
+    int64_t       last_poll_us;   /**< Last settings poll in microseconds */
+    uint32_t      cfg_stamp;   /**< Time and size stamp of the settings file */
+    tele_series_t live;   /**< Intervals between ticks in milliseconds */
+    tele_series_t custom;         /**< Samples supplied by the settings file */
 } tele_app_t;
 
+/*---------------------------------------------------------------------------*/
+/* SAMPLE HISTORY                                                            */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Append a reading, replacing the oldest when the ring is full. */
 static void tele_ring_push(tele_series_t *ts, int v)
 {
     ts->data[ts->head % TELE_SAMPLES] = v;
@@ -37,12 +64,14 @@ static void tele_ring_push(tele_series_t *ts, int v)
     if (ts->count < TELE_SAMPLES) ts->count++;
 }
 
+/** @brief Read a sample by position from oldest to newest. */
 static int tele_ring_at(const tele_series_t *ts, int idx)
 {
     int start = (ts->count < TELE_SAMPLES) ? 0 : ts->head;
     return ts->data[(start + idx) % TELE_SAMPLES];
 }
 
+/** @brief Calculate summary values over the populated part of the ring. */
 static void tele_stats(const tele_series_t *ts, int *latest, int *mn, int *mx)
 {
     if (ts->count <= 0) {
@@ -61,6 +90,7 @@ static void tele_stats(const tele_series_t *ts, int *latest, int *mn, int *mx)
     *mx = hi;
 }
 
+/** @brief Initialize the sample series before loading settings. */
 static void tele_seed_default(tele_app_t *st)
 {
     static const int live_init[8] = { 16, 17, 16, 18, 17, 16, 17, 16 };
@@ -76,6 +106,7 @@ static void tele_seed_default(tele_app_t *st)
     for (int i = 0; i < 12; i++) tele_ring_push(&st->custom, custom_init[i]);
 }
 
+/** @brief Load the custom series and its display units from storage. */
 static int tele_load_store(tele_app_t *st)
 {
     char val[256];
@@ -114,6 +145,11 @@ static int tele_load_store(tele_app_t *st)
     return changed;
 }
 
+/*---------------------------------------------------------------------------*/
+/* SERIES SELECTION AND DRAWING                                              */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Place the controls for selecting the displayed series. */
 static void tele_pills(tiku_rect_t r, tiku_rect_t *p_live, tiku_rect_t *p_cust,
                        tiku_rect_t *p_clr)
 {
@@ -122,6 +158,7 @@ static void tele_pills(tiku_rect_t r, tiku_rect_t *p_live, tiku_rect_t *p_cust,
     *p_clr = (tiku_rect_t){ r.x + r.w - 54, r.y + r.h - 30, 44, 24 };
 }
 
+/** @brief Plot the selected history with its units and summary values. */
 static void tele_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 {
     tele_app_t *st = ctx;
@@ -203,6 +240,11 @@ static void tele_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     }
 }
 
+/*---------------------------------------------------------------------------*/
+/* EVENTS AND LIFECYCLE                                                      */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Switch between the measured and configured series. */
 static int tele_event(void *state, const tiku_event_t *ev)
 {
     tele_app_t *st = state;
@@ -227,6 +269,10 @@ static int tele_event(void *state, const tiku_event_t *ev)
     return 0;
 }
 
+/**
+ * @brief Sample tick intervals in milliseconds and poll the custom data
+ *        file.
+ */
 static void tele_tick(void *state, int64_t now_us)
 {
     tele_app_t *st = state;
@@ -261,6 +307,7 @@ static void tele_tick(void *state, int64_t now_us)
     }
 }
 
+/** @brief Release the window resources and free the widget state. */
 static void tele_stop(void *state)
 {
     tele_app_t *st = state;
@@ -269,6 +316,7 @@ static void tele_stop(void *state)
     free(st);
 }
 
+/** @brief Initialize the sample buffers before opening the window. */
 static int tele_start(void **state, const tiku_app_services_t *services)
 {
     tele_app_t *st = calloc(1u, sizeof *st);
@@ -285,6 +333,10 @@ static int tele_start(void **state, const tiku_app_services_t *services)
     *state = st;
     return 0;
 }
+
+/*---------------------------------------------------------------------------*/
+/* APPLICATION DESCRIPTOR                                                    */
+/*---------------------------------------------------------------------------*/
 
 static const tiku_app_descriptor_t telemetry_desc = {
     .id    = "org.tikuos.widget.telemetry",

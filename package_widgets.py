@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
+#
+# Tiku Operating System v0.06
+# Simple. Persistent. Intelligent.
+# http://tiku-os.org
+#
 # Authors: Ambuj Varshney <ambuj@tiku-os.org>
+#
+# package_widgets.py - Widget package builder
+#
+# Discovers manifests, compiles each widget and packages its settings. A
+# supplied firmware image enables the export check.
+#
 # SPDX-License-Identifier: Apache-2.0
+
 """Build standalone loadable desktop widget (.tsp) packages against a board SDK."""
 import argparse
 from pathlib import Path

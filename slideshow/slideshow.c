@@ -1,12 +1,30 @@
 /*
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
+ *
  * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * slideshow.c - standalone loadable photo Slideshow desktop widget (.tsp).
+ *
+ * slideshow.c - Photo slideshow
+ *
+ * Scans the selected directory for images and displays one at a time. A timer
+ * advances the picture while playback is active.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
+
 #include "tiku_iconpaint.h"
 #include "tiku_image.h"
 #include "widget_sdk_util.h"
 #include <dirent.h>
+
+/*---------------------------------------------------------------------------*/
+/* CONSTANTS                                                                 */
+/*---------------------------------------------------------------------------*/
 
 #define SLIDE_W          256
 #define SLIDE_H          196
@@ -15,20 +33,29 @@
 #define SLIDE_STEP_US    5000000
 #define SLIDE_STORE_PATH "/data/ts/slideshow"
 
+/*---------------------------------------------------------------------------*/
+/* PRIVATE TYPES                                                             */
+/*---------------------------------------------------------------------------*/
+
 typedef struct {
     wsdk_win_t   win;
     char         dir_path[SLIDE_PATH_MAX];
     char         paths[SLIDE_MAX][SLIDE_PATH_MAX];
-    int          count;
-    int          index;
+    int          count;          /**< Populated entries in paths */
+    int          index;          /**< Current entry in paths */
     int          playing;
-    int64_t      last_step_us;
-    int64_t      last_poll_us;
-    uint32_t     cfg_stamp;
+    int64_t      last_step_us;   /**< Playback time reference in microseconds */
+    int64_t      last_poll_us;   /**< Last settings poll in microseconds */
+    uint32_t     cfg_stamp;   /**< Time and size stamp of the settings file */
     tiku_image_t img;
     char         caption[64];
 } slide_app_t;
 
+/*---------------------------------------------------------------------------*/
+/* IMAGE FILES                                                               */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Compare a filename suffix without regard to letter case. */
 static int has_ext_ci(const char *name, const char *ext)
 {
     size_t nlen = strlen(name), elen = strlen(ext);
@@ -36,6 +63,7 @@ static int has_ext_ci(const char *name, const char *ext)
     return strcasecmp(name + nlen - elen, ext) == 0;
 }
 
+/** @brief Test the filename against the supported image extensions. */
 static int is_image_name(const char *name)
 {
     if (!name || name[0] == '.') return 0;
@@ -43,6 +71,7 @@ static int is_image_name(const char *name)
            has_ext_ci(name, ".png") || has_ext_ci(name, ".bmp");
 }
 
+/** @brief Collect image paths up to the widget's directory limit. */
 static void slide_scan(slide_app_t *st, const char *dir_path)
 {
     DIR *d = opendir(dir_path);
@@ -75,6 +104,7 @@ static void slide_scan(slide_app_t *st, const char *dir_path)
     }
 }
 
+/** @brief Decode the selected file and update its caption. */
 static void slide_load_current(slide_app_t *st)
 {
     tiku_image_free(&st->img);
@@ -90,6 +120,7 @@ static void slide_load_current(slide_app_t *st)
     (void)tiku_image_load_fit(p, max_w, max_h, &st->img);
 }
 
+/** @brief Read the directory choice and scan for available images. */
 static void slide_load_dir(slide_app_t *st)
 {
     char val[SLIDE_PATH_MAX];
@@ -106,6 +137,11 @@ static void slide_load_dir(slide_app_t *st)
     slide_load_current(st);
 }
 
+/*---------------------------------------------------------------------------*/
+/* LAYOUT AND DRAWING                                                        */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Place the picture and the playback controls. */
 static void slide_layout(tiku_rect_t r, tiku_rect_t *canvas,
                          tiku_rect_t *b_prev, tiku_rect_t *b_play,
                          tiku_rect_t *b_next)
@@ -119,6 +155,7 @@ static void slide_layout(tiku_rect_t r, tiku_rect_t *canvas,
     *b_next = (tiku_rect_t){ b_play->x + 60, cy, 36, ctrl_h };
 }
 
+/** @brief Draw the current image and caption in the slideshow window. */
 static void slide_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 {
     slide_app_t *st = ctx;
@@ -164,6 +201,11 @@ static void slide_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     }
 }
 
+/*---------------------------------------------------------------------------*/
+/* EVENTS AND LIFECYCLE                                                      */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Handle manual navigation and the playback toggle. */
 static int slide_event(void *state, const tiku_event_t *ev)
 {
     slide_app_t *st = state;
@@ -198,6 +240,7 @@ static int slide_event(void *state, const tiku_event_t *ev)
     return 0;
 }
 
+/** @brief Check for a directory change and advance timed playback. */
 static void slide_tick(void *state, int64_t now_us)
 {
     slide_app_t *st = state;
@@ -223,6 +266,7 @@ static void slide_tick(void *state, int64_t now_us)
     }
 }
 
+/** @brief Free the decoded image and release the window and widget state. */
 static void slide_stop(void *state)
 {
     slide_app_t *st = state;
@@ -232,6 +276,7 @@ static void slide_stop(void *state)
     free(st);
 }
 
+/** @brief Initialize the image list before opening the window. */
 static int slide_start(void **state, const tiku_app_services_t *services)
 {
     slide_app_t *st = calloc(1u, sizeof *st);
@@ -248,6 +293,10 @@ static int slide_start(void **state, const tiku_app_services_t *services)
     *state = st;
     return 0;
 }
+
+/*---------------------------------------------------------------------------*/
+/* APPLICATION DESCRIPTOR                                                    */
+/*---------------------------------------------------------------------------*/
 
 static const tiku_app_descriptor_t slide_desc = {
     .id    = "org.tikuos.widget.slideshow",

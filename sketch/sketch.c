@@ -1,9 +1,27 @@
 /*
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
+ *
  * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * sketch.c - standalone loadable Touch Sketchpad desktop widget (.tsp).
+ *
+ * sketch.c - Touch sketchpad
+ *
+ * Stores pen marks in a pixel buffer. Consecutive pointer positions define the
+ * strokes drawn with the selected colour and brush.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
+
 #include "widget_sdk_util.h"
+
+/*---------------------------------------------------------------------------*/
+/* CONSTANTS                                                                 */
+/*---------------------------------------------------------------------------*/
 
 #define SKETCH_W       292
 #define SKETCH_H       254
@@ -11,17 +29,26 @@
 #define SKETCH_CH      200
 #define SKETCH_COLORS  6
 
+/*---------------------------------------------------------------------------*/
+/* PRIVATE TYPES                                                             */
+/*---------------------------------------------------------------------------*/
+
 typedef struct {
     wsdk_win_t win;
-    uint8_t   *buf;
-    int        color;    /* 0=ink, 1=blue, 2=red, 3=green, 4=amber, 5=eraser */
-    int        brush;    /* 1=thin (r=1), 2=thick (r=3) */
+    uint8_t   *buf;       /**< Two pixels per byte, even pixel in low bits */
+    int        color;   /**< 0=ink, 1=blue, 2=red, 3=green, 4=amber, 5=eraser */
+    int        brush;     /**< 1=thin (r=1), 2=thick (r=3) */
     uint32_t   strokes;
-    int        drawing;
+    int        drawing;   /**< Pointer motion extends the current stroke */
     int        prev_x;
     int        prev_y;
 } sketch_app_t;
 
+/*---------------------------------------------------------------------------*/
+/* CANVAS AND BRUSHES                                                        */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Select the canvas background for the current theme. */
 static tiku_rgb_t sketch_paper_color(void)
 {
     if (tiku_theme_achromatic()) return TIKU_RGB(0xf4, 0xf4, 0xf4);
@@ -30,6 +57,7 @@ static tiku_rgb_t sketch_paper_color(void)
                : TIKU_RGB(0xfc, 0xfb, 0xf6);
 }
 
+/** @brief Resolve a pen or eraser selection to a drawing colour. */
 static tiku_rgb_t sketch_palette(int idx)
 {
     tiku_rgb_t c;
@@ -44,6 +72,7 @@ static tiku_rgb_t sketch_palette(int idx)
     return wsdk_color(c);
 }
 
+/** @brief Store a pen mark within the canvas bounds. */
 static void sketch_set_px(sketch_app_t *st, int x, int y, uint8_t code)
 {
     if (!st->buf || x < 0 || y < 0 || x >= SKETCH_CW || y >= SKETCH_CH) return;
@@ -56,6 +85,7 @@ static void sketch_set_px(sketch_app_t *st, int x, int y, uint8_t code)
     }
 }
 
+/** @brief Read the stored mark at a canvas position. */
 static uint8_t sketch_get_px(const sketch_app_t *st, int x, int y)
 {
     int pos = y * SKETCH_CW + x;
@@ -63,6 +93,7 @@ static uint8_t sketch_get_px(const sketch_app_t *st, int x, int y)
     return (uint8_t)((pos & 1) ? (v >> 4) : (v & 0x0fu));
 }
 
+/** @brief Apply the current brush around one canvas point. */
 static void sketch_stamp(sketch_app_t *st, int cx, int cy, int rad, uint8_t code)
 {
     int r2 = rad * rad;
@@ -75,6 +106,7 @@ static void sketch_stamp(sketch_app_t *st, int cx, int cy, int rad, uint8_t code
     }
 }
 
+/** @brief Join successive pointer samples with overlapping brush marks. */
 static void sketch_stroke(sketch_app_t *st, int x0, int y0, int x1, int y1)
 {
     uint8_t code = (st->color == 5) ? 0u : (uint8_t)(st->color + 1);
@@ -92,6 +124,11 @@ static void sketch_stroke(sketch_app_t *st, int x0, int y0, int x1, int y1)
     }
 }
 
+/*---------------------------------------------------------------------------*/
+/* WINDOW LAYOUT AND DRAWING                                                 */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Place the drawing area and tool controls. */
 static void sketch_layout(tiku_rect_t r, tiku_rect_t swatches[SKETCH_COLORS],
                           tiku_rect_t *b_brush, tiku_rect_t *b_clear,
                           tiku_rect_t *canvas)
@@ -105,6 +142,7 @@ static void sketch_layout(tiku_rect_t r, tiku_rect_t swatches[SKETCH_COLORS],
                              SKETCH_CW, SKETCH_CH };
 }
 
+/** @brief Render the stored canvas and highlight the current tools. */
 static void sketch_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 {
     sketch_app_t *st = ctx;
@@ -153,6 +191,11 @@ static void sketch_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     tiku_frame(s, canvas, bd);
 }
 
+/*---------------------------------------------------------------------------*/
+/* EVENTS AND LIFECYCLE                                                      */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Route pointer input to the tools or the active stroke. */
 static int sketch_event(void *state, const tiku_event_t *ev)
 {
     sketch_app_t *st = state;
@@ -209,6 +252,7 @@ static int sketch_event(void *state, const tiku_event_t *ev)
     return 0;
 }
 
+/** @brief Release the window and its packed drawing buffer. */
 static void sketch_stop(void *state)
 {
     sketch_app_t *st = state;
@@ -218,6 +262,7 @@ static void sketch_stop(void *state)
     free(st);
 }
 
+/** @brief Initialize the packed canvas before opening the window. */
 static int sketch_start(void **state, const tiku_app_services_t *services)
 {
     sketch_app_t *st = calloc(1u, sizeof *st);
@@ -236,6 +281,10 @@ static int sketch_start(void **state, const tiku_app_services_t *services)
     *state = st;
     return 0;
 }
+
+/*---------------------------------------------------------------------------*/
+/* APPLICATION DESCRIPTOR                                                    */
+/*---------------------------------------------------------------------------*/
 
 static const tiku_app_descriptor_t sketch_desc = {
     .id    = "org.tikuos.widget.sketch",

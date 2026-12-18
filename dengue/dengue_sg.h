@@ -1,12 +1,24 @@
 /*
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
+ *
  * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * dengue_sg.h - Singapore postal sector lookup, distance math, and bounded
- *               streaming parsers for live NEA Dengue clusters and case counts.
+ *
+ * dengue_sg.h - Dengue data and streaming parser interfaces
+ *
+ * Defines the location, case counts and nearby clusters held in a snapshot and
+ * the state retained between input chunks.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 #ifndef SURFACE_DENGUE_SG_H_
 #define SURFACE_DENGUE_SG_H_
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
 
 #include <stddef.h>
 #include <stdint.h>
@@ -24,23 +36,23 @@ extern "C" {
 
 /** @brief One active Singapore dengue cluster with centroid and distance. */
 typedef struct {
-    int32_t  lat_e5;
-    int32_t  lon_e5;
+    int32_t  lat_e5;   /**< Latitude in units of 0.00001 degree */
+    int32_t  lon_e5;   /**< Longitude in units of 0.00001 degree */
     uint16_t cases;
-    uint32_t dist_m;
+    uint32_t dist_m;   /**< Distance from the selected location in metres */
     char     locality[SURFACE_DENGUE_LOCALITY_MAX];
 } surface_dengue_cluster_t;
 
 /** @brief Complete Singapore dengue snapshot for UI, sync, and VFS. */
 typedef struct {
-    uint8_t  valid;
-    uint8_t  exact_geo;
+    uint8_t  valid;         /**< Bit mask of the available reports */
+    uint8_t  exact_geo;     /**< Set for coordinates from a postal lookup */
     char     err[48];
     char     postal[8];
     char     area[32];
-    int32_t  user_lat_e5;
-    int32_t  user_lon_e5;
-    uint16_t active_clusters;
+    int32_t  user_lat_e5;       /**< User latitude in units of 0.00001 degree */
+    int32_t  user_lon_e5;   /**< User longitude in units of 0.00001 degree */
+    uint16_t active_clusters;   /**< Total before limiting the nearby list */
     uint16_t red_clusters;
     uint16_t cluster_cases_total;
     uint16_t cases_now;
@@ -49,46 +61,46 @@ typedef struct {
     char     week_label[28];
     char     year_label[28];
     char     updated[16];
-    uint8_t  cluster_count;
+    uint8_t  cluster_count;   /**< Entries retained in the nearby list */
     surface_dengue_cluster_t clusters[SURFACE_DENGUE_CLUSTERS_MAX];
 } surface_dengue_snapshot_t;
 
-/** @brief Zero-heap streaming parser for NEA Dengue Clusters GeoJSON. */
+/** @brief Streaming parser for NEA Dengue Clusters GeoJSON. */
 typedef struct {
-    surface_dengue_snapshot_t *dst;
-    int32_t  user_lat_e5;
-    int32_t  user_lon_e5;
+    surface_dengue_snapshot_t *dst;   /**< Snapshot receiving the parsed report */
+    int32_t  user_lat_e5;   /**< User latitude in units of 0.00001 degree */
+    int32_t  user_lon_e5;   /**< User longitude in units of 0.00001 degree */
     int      brace_depth;
     int      bracket_depth;
     uint8_t  in_str;
     uint8_t  esc;
     uint8_t  str_is_key;
     uint8_t  expect_val;
-    uint8_t  want_field; /* 0=none, 1=LOCALITY, 2=CASE_SIZE, 3=coordinates */
+    uint8_t  want_field;   /**< 0=none, 1=LOCALITY, 2=CASE_SIZE, 3=coordinates */
     uint8_t  in_coords;
-    int      coord_bdepth;
+    int      coord_bdepth;   /**< Array depth at the start of the coordinates */
     uint8_t  in_num;
     uint8_t  pair_idx;
     char     tok[SURFACE_DENGUE_LOCALITY_MAX];
-    size_t   tok_len;
+    size_t   tok_len;        /**< Bytes of a token retained across reads */
     char     cur_loc[SURFACE_DENGUE_LOCALITY_MAX];
     uint16_t cur_cases;
     int64_t  sum_lat;
     int64_t  sum_lon;
-    uint32_t pt_count;
+    uint32_t pt_count;   /**< Points in the current coordinate sum */
     uint32_t min_dist_m;
     int32_t  pair_lon;
     uint8_t  saw_features;
     uint8_t  err;
 } surface_dengue_geo_stream_t;
 
-/** @brief Zero-heap streaming parser for NEA dengue-cases-and-trends HTML. */
+/** @brief Streaming parser for NEA dengue-cases-and-trends HTML. */
 typedef struct {
-    surface_dengue_snapshot_t *dst;
+    surface_dengue_snapshot_t *dst;   /**< Snapshot receiving the parsed report */
     uint8_t  got_now;
     uint8_t  got_year;
     uint8_t  got_prev;
-    uint8_t  stage; /* 0=scan, 1=weekly_card, 2=total_card, 3=prev_week */
+    uint8_t  stage;   /**< 0=scan, 1=weekly_card, 2=total_card, 3=prev_week */
     char     win[1280];
     size_t   win_len;
 } surface_dengue_nea_stream_t;

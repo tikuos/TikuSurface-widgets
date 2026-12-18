@@ -1,9 +1,27 @@
 /*
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
+ *
  * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * smarthome.c - standalone loadable Smart Home desktop widget (.tsp).
+ *
+ * smarthome.c - Room readings and device controls
+ *
+ * Displays the configured room and sensor readings. Saves changes to the
+ * device switches and levels in the widget settings.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
+
 #include "widget_sdk_util.h"
+
+/*---------------------------------------------------------------------------*/
+/* CONSTANTS                                                                 */
+/*---------------------------------------------------------------------------*/
 
 #define HOME_W          284
 #define HOME_H          276
@@ -11,23 +29,32 @@
 #define HOME_STORE_PATH "/data/ts/smarthome"
 #define HOME_POLL_US    500000
 
+/*---------------------------------------------------------------------------*/
+/* PRIVATE TYPES                                                             */
+/*---------------------------------------------------------------------------*/
+
 typedef struct {
     char name[16];
     int  on;
-    int  level;
+    int  level;   /**< Device setting from 0 to 100 */
 } home_dev_t;
 
 typedef struct {
     wsdk_win_t win;
     char       room[24];
     int        temp_c;
-    int        hum;
-    int        co2;
+    int        hum;            /**< Relative humidity in percent */
+    int        co2;            /**< Carbon dioxide in parts per million */
     home_dev_t devs[HOME_DEVS];
-    uint32_t   cfg_stamp;
-    int64_t    last_poll_us;
+    uint32_t   cfg_stamp;   /**< Time and size stamp of the settings file */
+    int64_t    last_poll_us;   /**< Last settings poll in microseconds */
 } home_app_t;
 
+/*---------------------------------------------------------------------------*/
+/* ROOM AND DEVICE SETTINGS                                                  */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Supply initial room readings and device settings. */
 static void home_seed_default(home_app_t *st)
 {
     static const home_dev_t defaults[HOME_DEVS] = {
@@ -43,6 +70,7 @@ static void home_seed_default(home_app_t *st)
     memcpy(st->devs, defaults, sizeof defaults);
 }
 
+/** @brief Decode a device name, binary switch and level from zero to 100. */
 static int home_parse_dev(const char *s, size_t n, home_dev_t *out)
 {
     const char *c1 = memchr(s, ':', n);
@@ -76,6 +104,10 @@ static int home_parse_dev(const char *s, size_t n, home_dev_t *out)
     return 1;
 }
 
+/**
+ * @brief Write the room and device list with spaces in names encoded as
+ *        underscores.
+ */
 static void home_save(home_app_t *st)
 {
     char buf[320];
@@ -99,6 +131,7 @@ static void home_save(home_app_t *st)
     st->cfg_stamp = wsdk_file_stamp(HOME_STORE_PATH);
 }
 
+/** @brief Read the room and device settings from the widget file. */
 static int home_load(home_app_t *st)
 {
     char val[224];
@@ -135,6 +168,11 @@ static int home_load(home_app_t *st)
     return changed;
 }
 
+/*---------------------------------------------------------------------------*/
+/* LAYOUT AND DRAWING                                                        */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Return the drawing and touch bounds for one device. */
 static tiku_rect_t home_tile_rect(tiku_rect_t r, int idx)
 {
     int pad = 10, gap = 8;
@@ -146,6 +184,7 @@ static tiku_rect_t home_tile_rect(tiku_rect_t r, int idx)
                           r.y + 78 + row * (74 + gap), tw, 74 };
 }
 
+/** @brief Divide the footer between the group controls. */
 static void home_footer_rects(tiku_rect_t r, tiku_rect_t *b_on,
                               tiku_rect_t *b_off)
 {
@@ -157,6 +196,7 @@ static void home_footer_rects(tiku_rect_t r, tiku_rect_t *b_on,
     *b_off = (tiku_rect_t){ r.x + pad + bw + gap, y, bw, 26 };
 }
 
+/** @brief Draw room readings and the state of each device. */
 static void home_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 {
     home_app_t *st = ctx;
@@ -249,6 +289,11 @@ static void home_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     wsdk_button(s, b_off, "All Off", active > 0);
 }
 
+/*---------------------------------------------------------------------------*/
+/* EVENTS AND LIFECYCLE                                                      */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Apply a device or group command and save the resulting settings. */
 static int home_event(void *state, const tiku_event_t *ev)
 {
     home_app_t *st = state;
@@ -286,6 +331,7 @@ static int home_event(void *state, const tiku_event_t *ev)
     return 0;
 }
 
+/** @brief Check for external changes to the room and device settings. */
 static void home_tick(void *state, int64_t now_us)
 {
     home_app_t *st = state;
@@ -299,6 +345,7 @@ static void home_tick(void *state, int64_t now_us)
     }
 }
 
+/** @brief Release the window resources and free the widget state. */
 static void home_stop(void *state)
 {
     home_app_t *st = state;
@@ -307,6 +354,7 @@ static void home_stop(void *state)
     free(st);
 }
 
+/** @brief Initialize the room settings before opening the window. */
 static int home_start(void **state, const tiku_app_services_t *services)
 {
     home_app_t *st = calloc(1u, sizeof *st);
@@ -321,6 +369,10 @@ static int home_start(void **state, const tiku_app_services_t *services)
     *state = st;
     return 0;
 }
+
+/*---------------------------------------------------------------------------*/
+/* APPLICATION DESCRIPTOR                                                    */
+/*---------------------------------------------------------------------------*/
 
 static const tiku_app_descriptor_t smarthome_desc = {
     .id    = "org.tikuos.widget.smarthome",

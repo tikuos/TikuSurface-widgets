@@ -1,25 +1,52 @@
 /*
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
+ *
  * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * stopwatch.c - standalone loadable Stopwatch & Lap Timer widget (.tsp).
+ *
+ * stopwatch.c - Stopwatch and lap times
+ *
+ * Accumulates elapsed time while the watch runs and records lap readings
+ * independently of the display refresh rate.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
+
 #include "widget_sdk_util.h"
+
+/*---------------------------------------------------------------------------*/
+/* CONSTANTS                                                                 */
+/*---------------------------------------------------------------------------*/
 
 #define SW_W       256
 #define SW_H       240
 #define SW_LAP_MAX 16
 
+/*---------------------------------------------------------------------------*/
+/* PRIVATE TYPES                                                             */
+/*---------------------------------------------------------------------------*/
+
 typedef struct {
     wsdk_win_t win;
-    int        state; /* 0=idle, 1=running, 2=paused */
+    int        state;           /**< 0 idle, 1 running, 2 paused */
     uint32_t   elapsed_ms;
-    uint32_t   rem_us;
-    int64_t    last_us;
-    int64_t    last_paint_us;
+    uint32_t   rem_us;   /**< Fraction of a millisecond carried to the next tick */
+    int64_t    last_us;   /**< Previous tick in microseconds, or -1 */
+    int64_t    last_paint_us;   /**< Time of the previous display update */
     uint32_t   laps_ms[SW_LAP_MAX];
     int        lap_count;
 } sw_app_t;
 
+/*---------------------------------------------------------------------------*/
+/* TIME DISPLAY                                                              */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Format an elapsed millisecond count for the stopwatch display. */
 static void sw_format_ms(uint32_t ms, char *buf, size_t cap)
 {
     uint32_t cs = (ms / 10u) % 100u;
@@ -28,6 +55,7 @@ static void sw_format_ms(uint32_t ms, char *buf, size_t cap)
     snprintf(buf, cap, "%02u:%02u.%02u", (unsigned)min, (unsigned)sec, (unsigned)cs);
 }
 
+/** @brief Place the stopwatch controls according to the window bounds. */
 static void sw_buttons(tiku_rect_t r, tiku_rect_t *b_main, tiku_rect_t *b_lap,
                        tiku_rect_t *b_rst)
 {
@@ -39,6 +67,7 @@ static void sw_buttons(tiku_rect_t r, tiku_rect_t *b_main, tiku_rect_t *b_lap,
     *b_rst = (tiku_rect_t){ b_lap->x + w_lap + gap, y, w_rst, h };
 }
 
+/** @brief Draw elapsed time and the recorded laps. */
 static void sw_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 {
     sw_app_t *st = ctx;
@@ -107,6 +136,11 @@ static void sw_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     }
 }
 
+/*---------------------------------------------------------------------------*/
+/* EVENTS AND LIFECYCLE                                                      */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Handle start, pause, lap and reset commands. */
 static int sw_event(void *state, const tiku_event_t *ev)
 {
     sw_app_t *st = state;
@@ -136,6 +170,7 @@ static int sw_event(void *state, const tiku_event_t *ev)
     return 0;
 }
 
+/** @brief Accumulate elapsed time independently of the repaint interval. */
 static void sw_tick(void *state, int64_t now_us)
 {
     sw_app_t *st = state;
@@ -157,6 +192,7 @@ static void sw_tick(void *state, int64_t now_us)
     }
 }
 
+/** @brief Release the window resources and free the widget state. */
 static void sw_stop(void *state)
 {
     sw_app_t *st = state;
@@ -165,6 +201,7 @@ static void sw_stop(void *state)
     free(st);
 }
 
+/** @brief Initialize the stopwatch before opening the window. */
 static int sw_start(void **state, const tiku_app_services_t *services)
 {
     sw_app_t *st = calloc(1u, sizeof *st);
@@ -179,6 +216,10 @@ static int sw_start(void **state, const tiku_app_services_t *services)
     *state = st;
     return 0;
 }
+
+/*---------------------------------------------------------------------------*/
+/* APPLICATION DESCRIPTOR                                                    */
+/*---------------------------------------------------------------------------*/
 
 static const tiku_app_descriptor_t stopwatch_desc = {
     .id    = "org.tikuos.widget.stopwatch",

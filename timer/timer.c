@@ -1,20 +1,42 @@
 /*
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
+ *
  * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * timer.c - standalone loadable multi-slot countdown Timers widget (.tsp).
+ *
+ * timer.c - Countdown timers
+ *
+ * Advances the running countdowns from elapsed time and applies duration
+ * presets to the selected timer.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
+
 #include "widget_sdk_util.h"
+
+/*---------------------------------------------------------------------------*/
+/* CONSTANTS                                                                 */
+/*---------------------------------------------------------------------------*/
 
 #define TIMERS_W     276
 #define TIMERS_H     268
 #define TIMERS_SLOTS 3
 
+/*---------------------------------------------------------------------------*/
+/* PRIVATE TYPES                                                             */
+/*---------------------------------------------------------------------------*/
+
 typedef struct {
     char    label[16];
     int     dur_sec;
-    int     rem_sec;
-    int     state; /* 0=idle, 1=running, 2=paused, 3=done */
-    int64_t acc_us;
+    int     rem_sec;   /**< Seconds left on this countdown */
+    int     state;     /**< 0 idle, 1 running, 2 paused, 3 done */
+    int64_t acc_us;    /**< Elapsed time carried into the next tick */
 } timer_slot_t;
 
 static const int timer_presets[5] = { 60, 180, 300, 600, 900 };
@@ -22,11 +44,16 @@ static const char *const timer_preset_lbl[5] = { "1m", "3m", "5m", "10m", "15m" 
 
 typedef struct {
     wsdk_win_t   win;
-    int          selected;
-    int64_t      last_us;
+    int          selected;   /**< Slot that receives a duration preset */
+    int64_t      last_us;    /**< Previous tick in microseconds, or -1 */
     timer_slot_t slots[TIMERS_SLOTS];
 } timer_app_t;
 
+/*---------------------------------------------------------------------------*/
+/* LAYOUT AND DRAWING                                                        */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Lay out the countdown and controls for one timer. */
 static void tmr_slot_rects(tiku_rect_t r, int idx, tiku_rect_t *card,
                            tiku_rect_t *btn_go, tiku_rect_t *btn_rst)
 {
@@ -36,6 +63,7 @@ static void tmr_slot_rects(tiku_rect_t r, int idx, tiku_rect_t *card,
     *btn_go = (tiku_rect_t){ btn_rst->x - 52, card->y + 10, 46, 28 };
 }
 
+/** @brief Return the touch bounds of a duration preset. */
 static tiku_rect_t tmr_preset_rect(tiku_rect_t r, int i)
 {
     int pad = 10, gap = 5;
@@ -43,6 +71,7 @@ static tiku_rect_t tmr_preset_rect(tiku_rect_t r, int i)
     return (tiku_rect_t){ r.x + pad + i * (pw + gap), r.y + r.h - 36, pw, 26 };
 }
 
+/** @brief Draw timer states and the presets for the selected slot. */
 static void tmr_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 {
     timer_app_t *st = ctx;
@@ -105,6 +134,11 @@ static void tmr_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     }
 }
 
+/*---------------------------------------------------------------------------*/
+/* EVENTS AND LIFECYCLE                                                      */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Apply a timer action or assign a preset to the selected slot. */
 static int tmr_event(void *state, const tiku_event_t *ev)
 {
     timer_app_t *st = state;
@@ -158,6 +192,7 @@ static int tmr_event(void *state, const tiku_event_t *ev)
     return 0;
 }
 
+/** @brief Advance each running timer by its accumulated whole seconds. */
 static void tmr_tick(void *state, int64_t now_us)
 {
     timer_app_t *st = state;
@@ -187,6 +222,7 @@ static void tmr_tick(void *state, int64_t now_us)
     if (changed) wsdk_redraw(&st->win);
 }
 
+/** @brief Release the window resources and free the widget state. */
 static void tmr_stop(void *state)
 {
     timer_app_t *st = state;
@@ -195,6 +231,7 @@ static void tmr_stop(void *state)
     free(st);
 }
 
+/** @brief Initialize the timer slots before opening the window. */
 static int tmr_start(void **state, const tiku_app_services_t *services)
 {
     static const timer_slot_t def[TIMERS_SLOTS] = {
@@ -214,6 +251,10 @@ static int tmr_start(void **state, const tiku_app_services_t *services)
     *state = st;
     return 0;
 }
+
+/*---------------------------------------------------------------------------*/
+/* APPLICATION DESCRIPTOR                                                    */
+/*---------------------------------------------------------------------------*/
 
 static const tiku_app_descriptor_t timer_desc = {
     .id    = "org.tikuos.widget.timer",

@@ -1,10 +1,22 @@
 /*
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
+ *
  * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * dengue_sg.c - Singapore 82-sector postal centroid lookup, distance math,
- *               and zero-heap streaming parsers for live NEA Dengue data.
+ *
+ * dengue_sg.c - Singapore postal sectors and dengue reports
+ *
+ * Maps postal codes to locations, computes cluster distances and extracts case
+ * counts from streamed reports.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
+
 #include "dengue_sg.h"
 #include <ctype.h>
 #include <math.h>
@@ -12,11 +24,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+/*---------------------------------------------------------------------------*/
+/* PRIVATE TYPES                                                             */
+/*---------------------------------------------------------------------------*/
+
 typedef struct {
-    int32_t     lat_e5;
-    int32_t     lon_e5;
+    int32_t     lat_e5;   /**< Latitude in units of 0.00001 degree */
+    int32_t     lon_e5;   /**< Longitude in units of 0.00001 degree */
     const char *area;
 } sg_sector_t;
+
+/*---------------------------------------------------------------------------*/
+/* PRIVATE STATE                                                             */
+/*---------------------------------------------------------------------------*/
 
 /*
  * Official SingPost/URA Singapore 2-digit postal sector table (01..82).
@@ -107,6 +127,10 @@ static const sg_sector_t sg_sectors[83] = {
     [82] = { 140450, 10390250, "Punggol" }
 };
 
+/*---------------------------------------------------------------------------*/
+/* POSTAL CODES AND DISTANCES                                                */
+/*---------------------------------------------------------------------------*/
+
 int surface_dengue_valid_postal(const char *raw, size_t len, char out[8])
 {
     size_t st = 0u, end = len;
@@ -155,6 +179,7 @@ int surface_dengue_sector_lookup(const char *postal, int32_t *lat_e5,
     return 1;
 }
 
+/** @brief Return the integer square root for the distance calculation. */
 static uint32_t dengue_isqrt64(uint64_t n)
 {
     uint64_t res = 0u;
@@ -326,9 +351,10 @@ void surface_dengue_seed_default(surface_dengue_snapshot_t *out,
 }
 
 /*---------------------------------------------------------------------------*/
-/* DECIMAL PARSERS & BOUNDED JSON EXTRACTORS                                 */
+/* DECIMAL AND JSON VALUES                                                   */
 /*---------------------------------------------------------------------------*/
 
+/** @brief Convert a decimal coordinate to signed units of 0.00001 degree. */
 static int parse_fixed_e5(const char *s, const char *end, int32_t *out)
 {
     int neg = 0;
@@ -371,6 +397,7 @@ static int parse_fixed_e5(const char *s, const char *end, int32_t *out)
     return 1;
 }
 
+/** @brief Locate a named value within the supplied JSON text. */
 static const char *find_json_key(const char *buf, const char *end, const char *key)
 {
     size_t klen = strlen(key);
@@ -411,6 +438,7 @@ static const char *find_json_key(const char *buf, const char *end, const char *k
     return NULL;
 }
 
+/** @brief Copy a quoted JSON value into a bounded string. */
 static int parse_json_str(const char *v, const char *end, char *out, size_t cap)
 {
     size_t n = 0u;
@@ -517,9 +545,10 @@ int surface_dengue_parse_poll_download(const uint8_t *raw, size_t len,
 }
 
 /*---------------------------------------------------------------------------*/
-/* ZERO-HEAP STREAMING NEA GEOJSON CLUSTER SCANNER                           */
+/* GEOJSON CLUSTER PARSING                                                   */
 /*---------------------------------------------------------------------------*/
 
+/** @brief Clear the per-feature fields before collecting the next cluster. */
 static void geo_reset_feature(surface_dengue_geo_stream_t *st)
 {
     st->cur_loc[0] = '\0';
@@ -533,6 +562,7 @@ static void geo_reset_feature(surface_dengue_geo_stream_t *st)
     st->want_field = 0u;
 }
 
+/** @brief Insert a cluster in the bounded list of nearby locations. */
 static void geo_insert_cluster(surface_dengue_snapshot_t *dst,
                                int32_t lat_e5, int32_t lon_e5,
                                uint16_t cases, uint32_t dist_m,
@@ -562,6 +592,7 @@ static void geo_insert_cluster(surface_dengue_snapshot_t *dst,
              "%s", loc[0] ? loc : "Active Cluster");
 }
 
+/** @brief Divide a signed coordinate sum by an unsigned count. */
 static int32_t dengue_div_s64_u32(int64_t num, uint32_t den)
 {
     uint64_t a, d, q = 0u;
@@ -592,6 +623,7 @@ static int32_t dengue_div_s64_u32(int64_t num, uint32_t den)
     return neg ? -(int32_t)q : (int32_t)q;
 }
 
+/** @brief Compute the feature centre and add its counts to the report. */
 static void geo_commit_feature(surface_dengue_geo_stream_t *st)
 {
     if (st->dst == NULL || st->pt_count == 0u || st->cur_loc[0] == '\0') {
@@ -614,6 +646,7 @@ static void geo_commit_feature(surface_dengue_geo_stream_t *st)
     geo_reset_feature(st);
 }
 
+/** @brief Assign the pending numeric token to its current GeoJSON field. */
 static void geo_finish_number(surface_dengue_geo_stream_t *st)
 {
     if (!st->in_num) return;
@@ -804,9 +837,10 @@ int surface_dengue_geo_finish(surface_dengue_geo_stream_t *st)
 }
 
 /*---------------------------------------------------------------------------*/
-/* ZERO-HEAP STREAMING NEA CASES & TRENDS HTML SCANNER                       */
+/* CASE TOTALS FROM HTML                                                     */
 /*---------------------------------------------------------------------------*/
 
+/** @brief Read a decimal case count with optional grouping commas. */
 static int parse_grouped_uint(const char *p, uint32_t *out)
 {
     uint32_t v = 0u;
@@ -838,6 +872,7 @@ static int extract_card_value(const char *s, uint32_t *out)
     return parse_grouped_uint(p + 1, out);
 }
 
+/** @brief Copy the selected span of page text into a bounded string. */
 static void copy_clean_text(const char *src, const char *stop,
                             char *out, size_t cap)
 {
@@ -864,6 +899,7 @@ static void copy_clean_text(const char *src, const char *stop,
     out[n] = '\0';
 }
 
+/** @brief Extract case figures from the HTML retained across input chunks. */
 static void nea_scan_window(surface_dengue_nea_stream_t *st)
 {
     const char *m;
@@ -979,7 +1015,7 @@ int surface_dengue_nea_feed(surface_dengue_nea_stream_t *st,
 
         nea_scan_window(st);
         if (st->got_now && st->got_year && st->got_prev) {
-            return 0; /* All 3 figures captured; stop downloading early. */
+            return 0; /* The three case counts complete the report. */
         }
         /* Keep last 768 bytes of overlap so card blocks split across chunks match. */
         if (st->win_len >= sizeof st->win - 1u) {

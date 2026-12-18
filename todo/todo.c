@@ -1,9 +1,27 @@
 /*
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
+ *
  * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * todo.c - standalone loadable Checklist desktop widget (.tsp).
+ *
+ * todo.c - Checklist widget
+ *
+ * Displays the saved task list and records changes to the completion flags. A
+ * settings file supplies the task text.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
+
 #include "widget_sdk_util.h"
+
+/*---------------------------------------------------------------------------*/
+/* CONSTANTS                                                                 */
+/*---------------------------------------------------------------------------*/
 
 #define TODO_W          264
 #define TODO_H          284
@@ -11,6 +29,10 @@
 #define TODO_TEXT_MAX   28
 #define TODO_STORE_PATH "/data/ts/todo"
 #define TODO_POLL_US    500000
+
+/*---------------------------------------------------------------------------*/
+/* PRIVATE TYPES                                                             */
+/*---------------------------------------------------------------------------*/
 
 typedef struct {
     int  done;
@@ -21,10 +43,15 @@ typedef struct {
     wsdk_win_t  win;
     int         count;
     todo_item_t items[TODO_MAX];
-    uint32_t    cfg_stamp;
-    int64_t     last_poll_us;
+    uint32_t    cfg_stamp;   /**< Time and size stamp of the settings file */
+    int64_t     last_poll_us;   /**< Last settings poll in microseconds */
 } todo_app_t;
 
+/*---------------------------------------------------------------------------*/
+/* CHECKLIST STORAGE                                                         */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Populate the checklist with its initial tasks. */
 static void todo_seed_default(todo_app_t *st)
 {
     static const todo_item_t defaults[5] = {
@@ -38,6 +65,7 @@ static void todo_seed_default(todo_app_t *st)
     memcpy(st->items, defaults, sizeof defaults);
 }
 
+/** @brief Parse tasks separated by semicolons or line breaks. */
 static int todo_parse_spec(todo_app_t *st, const char *spec)
 {
     todo_item_t next[TODO_MAX];
@@ -72,6 +100,7 @@ static int todo_parse_spec(todo_app_t *st, const char *spec)
     return 1;
 }
 
+/** @brief Store the task text together with its completion flag. */
 static void todo_save(todo_app_t *st)
 {
     char buf[384];
@@ -91,6 +120,7 @@ static void todo_save(todo_app_t *st)
     st->cfg_stamp = wsdk_file_stamp(TODO_STORE_PATH);
 }
 
+/** @brief Read the checklist and update the stamp for subsequent polls. */
 static int todo_load(todo_app_t *st)
 {
     char val[320];
@@ -102,11 +132,17 @@ static int todo_load(todo_app_t *st)
     return 0;
 }
 
+/*---------------------------------------------------------------------------*/
+/* LAYOUT AND DRAWING                                                        */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Return the drawing and touch bounds for one task. */
 static tiku_rect_t todo_row_rect(tiku_rect_t r, int idx)
 {
     return (tiku_rect_t){ r.x + 10, r.y + 42 + idx * 29, r.w - 20, 26 };
 }
 
+/** @brief Place the controls for unchecking and removing completed tasks. */
 static void todo_footer_rects(tiku_rect_t r, tiku_rect_t *btn_uncheck,
                               tiku_rect_t *btn_clear)
 {
@@ -117,6 +153,7 @@ static void todo_footer_rects(tiku_rect_t r, tiku_rect_t *btn_uncheck,
     *btn_clear = (tiku_rect_t){ r.x + 16 + bw, y, bw, 26 };
 }
 
+/** @brief Draw the tasks with completed items crossed out. */
 static void todo_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 {
     todo_app_t *st = ctx;
@@ -194,6 +231,11 @@ static void todo_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     wsdk_button(s, b_clear, "Clear done", done > 0);
 }
 
+/*---------------------------------------------------------------------------*/
+/* EVENTS AND LIFECYCLE                                                      */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Toggle a task, uncheck the list or remove completed entries. */
 static int todo_event(void *state, const tiku_event_t *ev)
 {
     todo_app_t *st = state;
@@ -232,6 +274,7 @@ static int todo_event(void *state, const tiku_event_t *ev)
     return 0;
 }
 
+/** @brief Reload the checklist after an external settings change. */
 static void todo_tick(void *state, int64_t now_us)
 {
     todo_app_t *st = state;
@@ -245,6 +288,7 @@ static void todo_tick(void *state, int64_t now_us)
     }
 }
 
+/** @brief Release the window resources and free the widget state. */
 static void todo_stop(void *state)
 {
     todo_app_t *st = state;
@@ -253,6 +297,7 @@ static void todo_stop(void *state)
     free(st);
 }
 
+/** @brief Initialize the saved tasks before opening the window. */
 static int todo_start(void **state, const tiku_app_services_t *services)
 {
     todo_app_t *st = calloc(1u, sizeof *st);
@@ -267,6 +312,10 @@ static int todo_start(void **state, const tiku_app_services_t *services)
     *state = st;
     return 0;
 }
+
+/*---------------------------------------------------------------------------*/
+/* APPLICATION DESCRIPTOR                                                    */
+/*---------------------------------------------------------------------------*/
 
 static const tiku_app_descriptor_t todo_desc = {
     .id    = "org.tikuos.widget.todo",

@@ -1,9 +1,27 @@
 /*
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
+ *
  * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * pomodoro.c - standalone loadable Pomodoro focus timer widget (.tsp).
+ *
+ * pomodoro.c - Focus and break timer
+ *
+ * Tracks the remaining time in a focus interval or a short or long break and
+ * counts completed sessions.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
+
 #include "widget_sdk_util.h"
+
+/*---------------------------------------------------------------------------*/
+/* CONSTANTS                                                                 */
+/*---------------------------------------------------------------------------*/
 
 #define POMO_W 256
 #define POMO_H 240
@@ -11,17 +29,26 @@
 static const int pomo_durations[3] = { 25 * 60, 5 * 60, 15 * 60 };
 static const char *const pomo_names[3] = { "Focus", "Short", "Long" };
 
+/*---------------------------------------------------------------------------*/
+/* PRIVATE TYPES                                                             */
+/*---------------------------------------------------------------------------*/
+
 typedef struct {
     wsdk_win_t win;
-    int        mode;      /* 0=focus, 1=short, 2=long */
-    int        state;     /* 0=idle, 1=running, 2=paused, 3=done */
-    int        rem_sec;
-    int        tot_sec;
-    int        completed;
-    int64_t    last_us;
-    int64_t    acc_us;
+    int        mode;        /**< 0 focus, 1 short break, 2 long break */
+    int        state;       /**< 0 idle, 1 running, 2 paused, 3 done */
+    int        rem_sec;     /**< Seconds left in this interval */
+    int        tot_sec;     /**< Duration for the progress ring */
+    int        completed;   /**< Finished focus intervals */
+    int64_t    last_us;     /**< Previous tick in microseconds, or -1 */
+    int64_t    acc_us;      /**< Elapsed time carried into the next tick */
 } pomo_app_t;
 
+/*---------------------------------------------------------------------------*/
+/* INTERVAL DISPLAY                                                          */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Choose a colour for the current work or break interval. */
 static tiku_rgb_t pomo_accent(int mode)
 {
     if (mode == 1) return TIKU_RGB(0x2f, 0xa8, 0x6b);
@@ -29,6 +56,7 @@ static tiku_rgb_t pomo_accent(int mode)
     return TIKU_RGB(0xd9, 0x53, 0x4f);
 }
 
+/** @brief Place the interval choices, countdown and controls. */
 static void pomo_layout(tiku_rect_t r, tiku_rect_t modes[3],
                         tiku_rect_t *btn_main, tiku_rect_t *btn_rst,
                         tiku_rect_t *btn_plus)
@@ -47,6 +75,7 @@ static void pomo_layout(tiku_rect_t r, tiku_rect_t modes[3],
     *btn_plus = (tiku_rect_t){ btn_rst->x + bw_rst + gap, by, bw_plus, 30 };
 }
 
+/** @brief Draw the remaining interval and number of completed sessions. */
 static void pomo_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 {
     pomo_app_t *st = ctx;
@@ -104,6 +133,11 @@ static void pomo_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     wsdk_button(s, btn_plus, "+1m", 0);
 }
 
+/*---------------------------------------------------------------------------*/
+/* EVENTS AND LIFECYCLE                                                      */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Select an interval or change the countdown state. */
 static int pomo_event(void *state, const tiku_event_t *ev)
 {
     pomo_app_t *st = state;
@@ -158,6 +192,7 @@ static int pomo_event(void *state, const tiku_event_t *ev)
     return 0;
 }
 
+/** @brief Consume whole seconds and record completed focus intervals. */
 static void pomo_tick(void *state, int64_t now_us)
 {
     pomo_app_t *st = state;
@@ -188,6 +223,7 @@ static void pomo_tick(void *state, int64_t now_us)
     wsdk_redraw(&st->win);
 }
 
+/** @brief Release the window resources and free the widget state. */
 static void pomo_stop(void *state)
 {
     pomo_app_t *st = state;
@@ -196,6 +232,7 @@ static void pomo_stop(void *state)
     free(st);
 }
 
+/** @brief Initialize the initial focus interval before opening the window. */
 static int pomo_start(void **state, const tiku_app_services_t *services)
 {
     pomo_app_t *st = calloc(1u, sizeof *st);
@@ -211,6 +248,10 @@ static int pomo_start(void **state, const tiku_app_services_t *services)
     *state = st;
     return 0;
 }
+
+/*---------------------------------------------------------------------------*/
+/* APPLICATION DESCRIPTOR                                                    */
+/*---------------------------------------------------------------------------*/
 
 static const tiku_app_descriptor_t pomodoro_desc = {
     .id    = "org.tikuos.widget.pomodoro",

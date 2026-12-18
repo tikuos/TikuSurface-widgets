@@ -1,11 +1,24 @@
 /*
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
+ *
  * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * widget_sdk_util.h - shared helpers for standalone loadable .tsp desktop
- * widgets using only exported TikuSurface SDK symbols.
+ *
+ * widget_sdk_util.h - Window, drawing and settings helpers for widgets
+ *
+ * Handles host window callbacks, shared controls and access to widget settings
+ * through the board SDK.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 #ifndef SURFACE_WIDGET_SDK_UTIL_H_
 #define SURFACE_WIDGET_SDK_UTIL_H_
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
 
 #include "tiku_app.h"
 #include "tiku_font.h"
@@ -21,8 +34,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/*---------------------------------------------------------------------------*/
+/* CONSTANTS AND MACROS                                                      */
+/*---------------------------------------------------------------------------*/
+
 #define WSDK_PI 3.14159265f
 
+/** @brief Export the module entry or a linked descriptor for host tests. */
 #if defined(TIKU_APP_SO) && TIKU_APP_SO
 #define WSDK_EXPORT_APP(sym, desc) \
     const tiku_app_export_t tiku_app_v1 = { TIKU_APP_ABI, sizeof(desc), &(desc) }
@@ -31,16 +49,29 @@
     const tiku_app_descriptor_t sym = desc
 #endif
 
+/*---------------------------------------------------------------------------*/
+/* TYPES                                                                     */
+/*---------------------------------------------------------------------------*/
+
+/** @brief A host window with an optional frame owned by the widget. */
 typedef struct {
-    const tiku_app_services_t *services;
-    uint32_t                   win_id;
-    tiku_surface_t            *frame;
+    const tiku_app_services_t *services;   /**< Borrowed for the window lifetime */
+    uint32_t                   win_id;     /**< Zero after close */
+    tiku_surface_t            *frame;   /**< Owned pixels for hosts without a paint callback */
     int                        w;
     int                        h;
     void                     (*paint)(void *ctx, uint32_t id, tiku_surface_t *s);
-    void                      *ctx;
+    void                      *ctx;      /**< Argument passed back to paint */
 } wsdk_win_t;
 
+/*---------------------------------------------------------------------------*/
+/* WINDOW MANAGEMENT                                                         */
+/*---------------------------------------------------------------------------*/
+
+/**
+ * @brief Open and draw a window. Return -1 if the host or frame is
+ *        unavailable.
+ */
 static inline int wsdk_open(wsdk_win_t *w, const tiku_app_services_t *services,
                             const char *title, int width, int height,
                             int sizeable,
@@ -87,6 +118,7 @@ static inline int wsdk_open(wsdk_win_t *w, const tiku_app_services_t *services,
     return 0;
 }
 
+/** @brief Paint and submit the owned frame or request a host redraw. */
 static inline void wsdk_redraw(wsdk_win_t *w)
 {
     if (!w || !w->services || !w->win_id) return;
@@ -99,6 +131,7 @@ static inline void wsdk_redraw(wsdk_win_t *w)
     }
 }
 
+/** @brief Free the local frame and invalidate the window ID. */
 static inline void wsdk_close(wsdk_win_t *w)
 {
     if (!w) return;
@@ -109,6 +142,7 @@ static inline void wsdk_close(wsdk_win_t *w)
     w->win_id = 0u;
 }
 
+/** @brief Handle resize and return 1 when the widget should close. */
 static inline int wsdk_common_event(wsdk_win_t *w, const tiku_event_t *ev)
 {
     if (ev->type == TIKU_EVENT_CLOSE ||
@@ -133,11 +167,17 @@ static inline int wsdk_common_event(wsdk_win_t *w, const tiku_event_t *ev)
     return 0;
 }
 
+/*---------------------------------------------------------------------------*/
+/* FONTS AND COLOURS                                                         */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Return the small face for labels and captions. */
 static inline const tiku_font_t *wsdk_small_font(void)
 {
     return tiku_font_small();
 }
 
+/** @brief Select a bold 16-pixel face or the default bold face. */
 static inline const tiku_font_t *wsdk_med_font(void)
 {
     const tiku_font_t *base = tiku_font_at(16);
@@ -145,6 +185,7 @@ static inline const tiku_font_t *wsdk_med_font(void)
     return bold ? bold : tiku_font_bold();
 }
 
+/** @brief Prefer the high resolution variant of the 14-pixel face. */
 static inline const tiku_font_t *wsdk_big_font(void)
 {
     const tiku_font_t *base = tiku_font_at(14);
@@ -154,21 +195,25 @@ static inline const tiku_font_t *wsdk_big_font(void)
     return tiku_font_bold();
 }
 
+/** @brief Test a pointer position against a widget rectangle. */
 static inline int wsdk_pt_in(tiku_rect_t r, int x, int y)
 {
     return tiku_rect_contains(r, x, y);
 }
 
+/** @brief Map a drawing colour through the active theme. */
 static inline tiku_rgb_t wsdk_color(tiku_rgb_t c)
 {
     return tiku_theme_color(c);
 }
 
+/** @brief Return whether the desktop uses the dark theme. */
 static inline int wsdk_is_dark(void)
 {
     return tiku_theme_is_dark();
 }
 
+/** @brief Select the panel tint for the interior of a card. */
 static inline tiku_rgb_t wsdk_card_bg(void)
 {
     return wsdk_is_dark()
@@ -176,6 +221,7 @@ static inline tiku_rgb_t wsdk_card_bg(void)
                : tiku_tint(TIKU_C_PANEL, 0.50f);
 }
 
+/** @brief Select the outline tint for the active theme. */
 static inline tiku_rgb_t wsdk_border(void)
 {
     return wsdk_is_dark()
@@ -183,18 +229,25 @@ static inline tiku_rgb_t wsdk_border(void)
                : tiku_tint(TIKU_C_PANEL, TIKU_DARKEN_2);
 }
 
+/*---------------------------------------------------------------------------*/
+/* BACKGROUND AND TEXT                                                       */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Fill the widget bounds and draw the outer frame. */
 static inline void wsdk_paint_bg(tiku_surface_t *s, tiku_rect_t r)
 {
     tiku_fill(s, r, TIKU_C_PANEL);
     tiku_frame(s, r, wsdk_border());
 }
 
+/** @brief Draw at a top coordinate, adding the ascent for the baseline. */
 static inline void wsdk_text(tiku_surface_t *s, const tiku_font_t *f,
                              int x, int top_y, const char *text, tiku_rgb_t c)
 {
     tiku_text(s, f, x, top_y + f->ascent, text, c);
 }
 
+/** @brief Right-align text within the box and centre it vertically. */
 static inline void wsdk_text_right(tiku_surface_t *s, const tiku_font_t *f,
                                    tiku_rect_t r, const char *text,
                                    tiku_rgb_t c)
@@ -206,6 +259,7 @@ static inline void wsdk_text_right(tiku_surface_t *s, const tiku_font_t *f,
     tiku_text(s, f, tx, ty, text, c);
 }
 
+/** @brief Copy a string with room for a terminator. NULL supplies empty text. */
 static inline void wsdk_copy(char *dst, size_t cap, const char *src)
 {
     size_t n;
@@ -217,6 +271,7 @@ static inline void wsdk_copy(char *dst, size_t cap, const char *src)
     dst[n] = '\0';
 }
 
+/** @brief Shorten text to the available pixel width, adding dots if they fit. */
 static inline void wsdk_fit_text(const tiku_font_t *f, const char *src,
                                  int max_w, char *out, size_t cap)
 {
@@ -239,6 +294,7 @@ static inline void wsdk_fit_text(const tiku_font_t *f, const char *src,
     out[0] = '\0';
 }
 
+/** @brief Return the bounds common to both clip rectangles. */
 static inline tiku_rect_t wsdk_clip_intersect(tiku_rect_t a, tiku_rect_t b)
 {
     int x0 = a.x > b.x ? a.x : b.x;
@@ -249,24 +305,32 @@ static inline tiku_rect_t wsdk_clip_intersect(tiku_rect_t a, tiku_rect_t b)
     return (tiku_rect_t){ x0, y0, x1 - x0, y1 - y0 };
 }
 
+/*---------------------------------------------------------------------------*/
+/* CONTROLS                                                                  */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Draw a labelled selector with the active choice highlighted. */
 static inline void wsdk_pill(tiku_surface_t *s, tiku_rect_t r,
                              const char *label, int active)
 {
     tiku_ui_button(s, r, label, active ? TIKU_S_ON : 0u);
 }
 
+/** @brief Draw a button with its label centred in the hit rectangle. */
 static inline void wsdk_button(tiku_surface_t *s, tiku_rect_t r,
                                const char *label, int primary)
 {
     tiku_ui_button(s, r, label, primary ? TIKU_S_DEFAULT : 0u);
 }
 
+/** @brief Fill the fraction of a horizontal track in the range zero to one. */
 static inline void wsdk_bar(tiku_surface_t *s, tiku_rect_t r, float frac,
                             tiku_rgb_t track, tiku_rgb_t fill)
 {
     tiku_ui_bar(s, r, frac, track, tiku_theme_color(fill));
 }
 
+/** @brief Round the filled fraction of a ring to thousandths of a turn. */
 static inline void wsdk_ring_arc(tiku_surface_t *s, int cx, int cy,
                                  int r_out, int r_in, float frac,
                                  tiku_rgb_t track, tiku_rgb_t fill)
@@ -281,6 +345,10 @@ static inline void wsdk_ring_arc(tiku_surface_t *s, int cx, int cy,
     }
 }
 
+/*---------------------------------------------------------------------------*/
+/* SETTINGS FILES                                                            */
+/*---------------------------------------------------------------------------*/
+
 #ifdef WSDK_HOST_TEST
 extern const char *wsdk_test_map_path(const char *path);
 #define WSDK_MAP_PATH(p) wsdk_test_map_path(p)
@@ -288,6 +356,10 @@ extern const char *wsdk_test_map_path(const char *path);
 #define WSDK_MAP_PATH(p) (p)
 #endif
 
+/**
+ * @brief Read up to cap - 1 bytes and terminate the text. Return the byte
+ *        count or -1 for invalid arguments or an open failure.
+ */
 static inline int wsdk_read_file(const char *path, char *out, size_t cap)
 {
     int fd;
@@ -306,6 +378,7 @@ static inline int wsdk_read_file(const char *path, char *out, size_t cap)
     return (int)total;
 }
 
+/** @brief Truncate the file and return zero if the full write succeeds. */
 static inline int wsdk_write_file(const char *path, const char *data, size_t len)
 {
     int fd;
@@ -318,6 +391,7 @@ static inline int wsdk_write_file(const char *path, const char *data, size_t len
     return (w == (ssize_t)len) ? 0 : -1;
 }
 
+/** @brief Return 1 after copying the first value for the requested key. */
 static inline int wsdk_kv_read(const char *path, const char *key,
                                char *out, size_t cap)
 {
@@ -343,6 +417,7 @@ static inline int wsdk_kv_read(const char *path, const char *key,
     return 0;
 }
 
+/** @brief Combine modification time and size, returning zero on stat failure. */
 static inline uint32_t wsdk_file_stamp(const char *path)
 {
     struct stat st;

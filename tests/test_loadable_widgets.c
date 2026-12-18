@@ -1,10 +1,22 @@
 /*
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
+ *
  * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * test_loadable_widgets.c - Host ASan/UBSan test suite and preview renderer
- *                           for all 12 standalone loadable .tsp desktop widgets.
+ *
+ * test_loadable_widgets.c - Host tests for installable widgets
+ *
+ * Supplies window, file and HTTP services to the widget callbacks. Checks
+ * their output and can save the rendered frames as PPM files.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
+
 #include "tiku_app.h"
 #include "tiku_app_http.h"
 #include "tiku_font.h"
@@ -16,6 +28,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/*---------------------------------------------------------------------------*/
+/* SURFACE AND FONT FIXTURES                                                 */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Allocate a test surface and its pixel storage. */
 tiku_surface_t *tiku_surface_new(int w, int h, tiku_rgb_t bg)
 {
     tiku_surface_t *s = calloc(1u, sizeof *s);
@@ -30,6 +47,7 @@ tiku_surface_t *tiku_surface_new(int w, int h, tiku_rgb_t bg)
     return s;
 }
 
+/** @brief Release a test surface and its backing pixels. */
 void tiku_surface_free(tiku_surface_t *s)
 {
     if (!s) return;
@@ -37,12 +55,14 @@ void tiku_surface_free(tiku_surface_t *s)
     free(s);
 }
 
+/** @brief Supply the test face for a requested style. */
 const tiku_font_t *tiku_font_styled(const tiku_font_t *f, unsigned style)
 {
     if (style & TIKU_FONT_BOLD) return tiku_font_bold();
     return f ? f : tiku_font_plain();
 }
 
+/** @brief Paint image pixels into the test surface. */
 void tiku_paint_image(tiku_surface_t *s, const tiku_image_t *im,
                       tiku_rect_t dst, tiku_rect_t clip)
 {
@@ -83,11 +103,12 @@ static int fails;
 } while (0)
 
 /*---------------------------------------------------------------------------*/
-/* TEMP STORE PATH REDIRECTION FOR /data/ts/<leaf>                           */
+/* TEMPORARY WIDGET STORAGE                                                  */
 /*---------------------------------------------------------------------------*/
 
 static char test_root[128];
 
+/** @brief Redirect widget data files into the temporary test directory. */
 const char *wsdk_test_map_path(const char *path)
 {
     static char mapped[4][256];
@@ -101,6 +122,7 @@ const char *wsdk_test_map_path(const char *path)
     return path;
 }
 
+/** @brief Write a small bitmap for the slideshow directory scan. */
 static void write_sample_bmp(const char *path)
 {
     const int w = 64, h = 48;
@@ -138,7 +160,7 @@ static void write_sample_bmp(const char *path)
 }
 
 /*---------------------------------------------------------------------------*/
-/* MOCK tiku_app_http STREAMING BACKEND FOR DENGUE                           */
+/* DENGUE HTTP FIXTURE                                                       */
 /*---------------------------------------------------------------------------*/
 
 static const char mock_nominatim[] =
@@ -183,6 +205,7 @@ typedef struct {
 
 static mock_http_t mhttp;
 
+/** @brief Select the recorded response for a widget request. */
 static uint32_t mock_http_begin(const char *url, int stream)
 {
     const char *payload = NULL;
@@ -204,16 +227,19 @@ static uint32_t mock_http_begin(const char *url, int stream)
     return mhttp.id;
 }
 
+/** @brief Start a simulated HTTP request for the supplied URL. */
 uint32_t tiku_app_http_start(const char *url)
 {
     return mock_http_begin(url, 0);
 }
 
+/** @brief Open a recorded response for incremental reads. */
 uint32_t tiku_app_http_start_stream(const char *url)
 {
     return mock_http_begin(url, 1);
 }
 
+/** @brief Supply a small chunk so tokens can span consecutive reads. */
 size_t tiku_app_http_read(uint32_t id, void *out, size_t max_len)
 {
     if (!mhttp.active || id != mhttp.id || !out || max_len == 0u) return 0u;
@@ -229,6 +255,7 @@ size_t tiku_app_http_read(uint32_t id, void *out, size_t max_len)
     return take;
 }
 
+/** @brief Report the pending bytes and completion state of a test request. */
 void tiku_app_http_poll(uint32_t id, tiku_app_http_status_t *out)
 {
     if (!out) return;
@@ -246,6 +273,7 @@ void tiku_app_http_poll(uint32_t id, tiku_app_http_status_t *out)
                      : TIKU_APP_HTTP_READING;
 }
 
+/** @brief Discard the simulated request for the supplied identifier. */
 void tiku_app_http_cancel(uint32_t id)
 {
     if (mhttp.active && id == mhttp.id) {
@@ -269,6 +297,7 @@ typedef struct {
     int            sizeable_called;
 } w_host_t;
 
+/** @brief Retain a widget's paint callback and create the test window. */
 static uint32_t wh_open_drawn(void *ctx, const char *title, int w, int h,
                               draw_cb_t paint, void *paint_ctx)
 {
@@ -286,6 +315,7 @@ static uint32_t wh_open_drawn(void *ctx, const char *title, int w, int h,
     return 1u;
 }
 
+/** @brief Invoke the recorded callback on the test surface. */
 static void wh_redraw(void *ctx, uint32_t id)
 {
     w_host_t *hc = ctx;
@@ -293,6 +323,7 @@ static void wh_redraw(void *ctx, uint32_t id)
     if (hc->px && hc->paint) hc->paint(hc->paint_ctx, id, &hc->surf);
 }
 
+/** @brief Answer the placement request for the simulated window. */
 static int wh_place(void *ctx, uint32_t id, int placement)
 {
     w_host_t *hc = ctx;
@@ -301,6 +332,7 @@ static int wh_place(void *ctx, uint32_t id, int placement)
     return 0;
 }
 
+/** @brief Answer a resize capability request from the widget. */
 static int wh_sizeable(void *ctx, uint32_t id)
 {
     w_host_t *hc = ctx;
@@ -309,6 +341,7 @@ static int wh_sizeable(void *ctx, uint32_t id)
     return 0;
 }
 
+/** @brief Return whether the widget drew more than one pixel colour. */
 static int surface_has_variance(const tiku_surface_t *s)
 {
     if (!s || !s->px || s->w <= 0 || s->h <= 0) return 0;
@@ -320,6 +353,7 @@ static int surface_has_variance(const tiku_surface_t *s)
     return 0;
 }
 
+/** @brief Write the rendered pixels as a binary PPM preview. */
 static void save_ppm(const tiku_surface_t *s, const char *path)
 {
     FILE *f = fopen(path, "wb");
@@ -337,6 +371,7 @@ static void save_ppm(const tiku_surface_t *s, const char *path)
     fclose(f);
 }
 
+/** @brief Deliver a pointer press and release at a widget coordinate. */
 static void send_click(const tiku_app_descriptor_t *app, void *state, int x, int y)
 {
     tiku_event_t ev = { .type = TIKU_EVENT_POINTER_DOWN, .button = 1u, .x = x, .y = y };
@@ -345,6 +380,7 @@ static void send_click(const tiku_app_descriptor_t *app, void *state, int x, int
     if (app->event) (void)app->event(state, &ev);
 }
 
+/** @brief Prepare the window state and service table for a test. */
 static void init_host(w_host_t *hc, tiku_app_services_t *svcs)
 {
     memset(hc, 0, sizeof *hc);
@@ -356,6 +392,14 @@ static void init_host(w_host_t *hc, tiku_app_services_t *svcs)
     svcs->sizeable = wh_sizeable;
 }
 
+/*---------------------------------------------------------------------------*/
+/* WIDGET TESTS                                                              */
+/*---------------------------------------------------------------------------*/
+
+/**
+ * @brief Stream the reports, inspect saved totals and change the postal
+ *        code.
+ */
 static void test_dengue(const char *preview_dir)
 {
     w_host_t hc;
@@ -416,6 +460,7 @@ static void test_dengue(const char *preview_dir)
     free(hc.px);
 }
 
+/** @brief Open a widget, exercise its controls and check the close event. */
 static void test_generic_widget(const tiku_app_descriptor_t *app,
                                 const char *short_name,
                                 int expect_sizeable,
@@ -460,7 +505,7 @@ static void test_generic_widget(const tiku_app_descriptor_t *app,
         save_ppm(&hc.surf, p);
     }
 
-    /* Escape key signals close cleanly. */
+    /* Escape requests a close through the event callback. */
     {
         tiku_event_t esc = { .type = TIKU_EVENT_KEY_DOWN, .key = TIKU_KEY_ESCAPE };
         CHECK(app->event(state, &esc) == 1);
@@ -469,6 +514,10 @@ static void test_generic_widget(const tiku_app_descriptor_t *app,
     app->stop(state);
     free(hc.px);
 }
+
+/*---------------------------------------------------------------------------*/
+/* TEST CASES                                                                */
+/*---------------------------------------------------------------------------*/
 
 int main(int argc, char **argv)
 {

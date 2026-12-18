@@ -1,15 +1,37 @@
 /*
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
+ *
  * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * counter.c - standalone loadable Tally & Habit Counter desktop widget (.tsp).
+ *
+ * counter.c - Counters with individual goals
+ *
+ * Displays the selected tally and progress towards its goal. Saves the named
+ * counters together when a value changes.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
+
 #include "widget_sdk_util.h"
+
+/*---------------------------------------------------------------------------*/
+/* CONSTANTS                                                                 */
+/*---------------------------------------------------------------------------*/
 
 #define CNT_W          276
 #define CNT_H          254
 #define CNT_SLOTS      4
 #define CNT_STORE_PATH "/data/ts/counter"
 #define CNT_POLL_US    500000
+
+/*---------------------------------------------------------------------------*/
+/* PRIVATE TYPES                                                             */
+/*---------------------------------------------------------------------------*/
 
 typedef struct {
     char name[16];
@@ -21,13 +43,18 @@ static const int cnt_steps[3] = { 1, 5, 10 };
 
 typedef struct {
     wsdk_win_t win;
-    int        active;
-    int        step_idx;
+    int        active;         /**< Index of the selected counter */
+    int        step_idx;       /**< Index into cnt_steps */
     cnt_slot_t slots[CNT_SLOTS];
-    uint32_t   cfg_stamp;
-    int64_t    last_poll_us;
+    uint32_t   cfg_stamp;   /**< Time and size stamp of the settings file */
+    int64_t    last_poll_us;   /**< Last settings poll in microseconds */
 } counter_app_t;
 
+/*---------------------------------------------------------------------------*/
+/* COUNTER SETTINGS                                                          */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Set the initial names, counts and goals for the four tabs. */
 static void cnt_seed_default(counter_app_t *st)
 {
     static const cnt_slot_t defaults[CNT_SLOTS] = {
@@ -39,6 +66,7 @@ static void cnt_seed_default(counter_app_t *st)
     memcpy(st->slots, defaults, sizeof defaults);
 }
 
+/** @brief Decode one counter name, value and goal from a settings token. */
 static int cnt_parse_tok(const char *s, size_t n, cnt_slot_t *out)
 {
     const char *c1 = memchr(s, ':', n);
@@ -77,6 +105,7 @@ static int cnt_parse_tok(const char *s, size_t n, cnt_slot_t *out)
     return 1;
 }
 
+/** @brief Apply the space-separated slots together after parsing succeeds. */
 static int cnt_parse_spec(counter_app_t *st, const char *spec)
 {
     cnt_slot_t parsed[CNT_SLOTS];
@@ -98,6 +127,7 @@ static int cnt_parse_spec(counter_app_t *st, const char *spec)
     return 1;
 }
 
+/** @brief Write the slots and record the resulting file stamp. */
 static void cnt_save(counter_app_t *st)
 {
     char buf[256];
@@ -117,6 +147,7 @@ static void cnt_save(counter_app_t *st)
     st->cfg_stamp = wsdk_file_stamp(CNT_STORE_PATH);
 }
 
+/** @brief Read the saved counters and remember the stamp for later polls. */
 static int cnt_load(counter_app_t *st)
 {
     char val[224];
@@ -128,6 +159,11 @@ static int cnt_load(counter_app_t *st)
     return 0;
 }
 
+/*---------------------------------------------------------------------------*/
+/* LAYOUT AND DRAWING                                                        */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Place the tabs, tally and step controls for drawing and hit tests. */
 static void cnt_layout(tiku_rect_t r, tiku_rect_t tabs[4],
                        tiku_rect_t *b_minus, tiku_rect_t *b_plus,
                        tiku_rect_t steps[3], tiku_rect_t *b_rst)
@@ -148,6 +184,7 @@ static void cnt_layout(tiku_rect_t r, tiku_rect_t tabs[4],
     *b_rst = (tiku_rect_t){ r.x + r.w - pad - 64, sy, 64, 26 };
 }
 
+/** @brief Draw the active tally, its goal and the selected increment. */
 static void cnt_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 {
     counter_app_t *st = ctx;
@@ -218,6 +255,11 @@ static void cnt_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     wsdk_pill(s, b_rst, "Reset", 0);
 }
 
+/*---------------------------------------------------------------------------*/
+/* EVENTS AND LIFECYCLE                                                      */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Select a tally or step and store changes to the count. */
 static int cnt_event(void *state, const tiku_event_t *ev)
 {
     counter_app_t *st = state;
@@ -264,6 +306,7 @@ static int cnt_event(void *state, const tiku_event_t *ev)
     return 0;
 }
 
+/** @brief Reload the counters when another writer changes the settings. */
 static void cnt_tick(void *state, int64_t now_us)
 {
     counter_app_t *st = state;
@@ -277,6 +320,7 @@ static void cnt_tick(void *state, int64_t now_us)
     }
 }
 
+/** @brief Release the window resources and free the widget state. */
 static void cnt_stop(void *state)
 {
     counter_app_t *st = state;
@@ -285,6 +329,7 @@ static void cnt_stop(void *state)
     free(st);
 }
 
+/** @brief Initialize the saved counters before opening the window. */
 static int cnt_start(void **state, const tiku_app_services_t *services)
 {
     counter_app_t *st = calloc(1u, sizeof *st);
@@ -299,6 +344,10 @@ static int cnt_start(void **state, const tiku_app_services_t *services)
     *state = st;
     return 0;
 }
+
+/*---------------------------------------------------------------------------*/
+/* APPLICATION DESCRIPTOR                                                    */
+/*---------------------------------------------------------------------------*/
 
 static const tiku_app_descriptor_t counter_desc = {
     .id    = "org.tikuos.widget.counter",

@@ -1,14 +1,36 @@
 /*
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
+ *
  * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * media.c - standalone loadable Now Playing desktop widget (.tsp).
+ *
+ * media.c - Media player controls
+ *
+ * Models track selection, playback position and volume. The display advances
+ * with elapsed time while playback is active.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
+
 #include "widget_sdk_util.h"
+
+/*---------------------------------------------------------------------------*/
+/* CONSTANTS                                                                 */
+/*---------------------------------------------------------------------------*/
 
 #define MEDIA_W          284
 #define MEDIA_H          208
 #define MEDIA_TRACKS     4
 #define MEDIA_STORE_PATH "/data/ts/media"
+
+/*---------------------------------------------------------------------------*/
+/* PRIVATE TYPES                                                             */
+/*---------------------------------------------------------------------------*/
 
 typedef struct {
     const char *title;
@@ -25,15 +47,20 @@ static const media_track_t media_tracks[MEDIA_TRACKS] = {
 
 typedef struct {
     wsdk_win_t win;
-    int        track;
-    int        state;    /* 0=stopped, 1=playing, 2=paused */
+    int        track;      /**< Index into media_tracks */
+    int        state;      /**< 0 stopped, 1 playing, 2 paused */
     int        pos_sec;
-    int        volume;
-    unsigned   eq_phase;
-    int64_t    last_us;
-    int64_t    acc_us;
+    int        volume;     /**< Volume from 0 to 100 */
+    unsigned   eq_phase;   /**< Animation step for the level bars */
+    int64_t    last_us;    /**< Previous tick in microseconds, or -1 */
+    int64_t    acc_us;     /**< Elapsed time carried into the next tick */
 } media_app_t;
 
+/*---------------------------------------------------------------------------*/
+/* PLAYBACK SETTINGS                                                         */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Store the selected track and volume for the next session. */
 static void media_save(const media_app_t *st)
 {
     char buf[64];
@@ -44,6 +71,7 @@ static void media_save(const media_app_t *st)
     }
 }
 
+/** @brief Restore the track index and volume within their supported ranges. */
 static void media_load(media_app_t *st)
 {
     char val[32];
@@ -57,6 +85,11 @@ static void media_load(media_app_t *st)
     }
 }
 
+/*---------------------------------------------------------------------------*/
+/* LAYOUT AND DRAWING                                                        */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Compute playback and volume control rectangles for a given window. */
 static void media_layout(tiku_rect_t r, tiku_rect_t *prog_bar,
                          tiku_rect_t *b_prev, tiku_rect_t *b_play,
                          tiku_rect_t *b_next, tiku_rect_t *vol_bar)
@@ -72,6 +105,7 @@ static void media_layout(tiku_rect_t r, tiku_rect_t *prog_bar,
     *vol_bar = (tiku_rect_t){ r.x + 48, r.y + 170, r.w - 102, 18 };
 }
 
+/** @brief Draw the artwork for the selected track. */
 static void media_draw_art(const media_app_t *st, tiku_surface_t *s,
                            tiku_rect_t box)
 {
@@ -101,6 +135,7 @@ static void media_draw_art(const media_app_t *st, tiku_surface_t *s,
     }
 }
 
+/** @brief Draw track details, progress and playback controls. */
 static void media_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 {
     media_app_t *st = ctx;
@@ -167,6 +202,11 @@ static void media_paint(void *ctx, uint32_t id, tiku_surface_t *s)
                     vstr, TIKU_C_TEXT);
 }
 
+/*---------------------------------------------------------------------------*/
+/* EVENTS AND LIFECYCLE                                                      */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Handle track selection, playback and volume changes. */
 static int media_event(void *state, const tiku_event_t *ev)
 {
     media_app_t *st = state;
@@ -211,6 +251,7 @@ static int media_event(void *state, const tiku_event_t *ev)
     return 0;
 }
 
+/** @brief Advance the simulated play position while the track is playing. */
 static void media_tick(void *state, int64_t now_us)
 {
     media_app_t *st = state;
@@ -245,6 +286,7 @@ static void media_tick(void *state, int64_t now_us)
     wsdk_redraw(&st->win);
 }
 
+/** @brief Release the window resources and free the widget state. */
 static void media_stop(void *state)
 {
     media_app_t *st = state;
@@ -253,6 +295,7 @@ static void media_stop(void *state)
     free(st);
 }
 
+/** @brief Initialize the playback settings before opening the window. */
 static int media_start(void **state, const tiku_app_services_t *services)
 {
     media_app_t *st = calloc(1u, sizeof *st);
@@ -270,6 +313,10 @@ static int media_start(void **state, const tiku_app_services_t *services)
     *state = st;
     return 0;
 }
+
+/*---------------------------------------------------------------------------*/
+/* APPLICATION DESCRIPTOR                                                    */
+/*---------------------------------------------------------------------------*/
 
 static const tiku_app_descriptor_t media_desc = {
     .id    = "org.tikuos.widget.media",

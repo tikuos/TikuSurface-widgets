@@ -1,16 +1,36 @@
 /*
- * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * dengue.c - standalone loadable Dengue (Singapore) desktop widget (.tsp).
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
  *
- * Streams live NEA dengue clusters (data.gov.sg S3 GeoJSON) and weekly/YTD
- * case counts (nea.gov.sg) via tiku_app_http_start_stream().  Postal code is
- * configured via Settings -> Widgets (widget.prefs -> /data/ts/dengue).
+ * Authors: Ambuj Varshney <ambuj@tiku-os.org>
+ *
+ * dengue.c - Singapore dengue widget
+ *
+ * Fetches cluster locations and case totals in stages. The display uses a
+ * snapshot while the next set of readings arrives.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
+
 #include "dengue_sg.h"
 #include "tiku_app_http.h"
 #include "widget_sdk_util.h"
 #include <time.h>
+
+/*---------------------------------------------------------------------------*/
+/* CONSTANTS                                                                 */
+/*---------------------------------------------------------------------------*/
+
+/*
+ * The widget reads the postal code set by Settings from /data/ts/dengue.
+ * The data.gov.sg download supplies cluster geometry and nea.gov.sg
+ * supplies weekly and year-to-date totals.
+ */
 
 #define DENGUE_W            296
 #define DENGUE_H            282
@@ -18,6 +38,10 @@
 #define DENGUE_REFRESH_US   (15LL * 60LL * 1000000LL)
 #define DENGUE_STORE_PATH   "/data/ts/dengue"
 #define DENGUE_SMALL_CAP    4096u
+
+/*---------------------------------------------------------------------------*/
+/* PRIVATE TYPES                                                             */
+/*---------------------------------------------------------------------------*/
 
 typedef enum {
     DSYNC_IDLE = 0,
@@ -29,26 +53,26 @@ typedef enum {
 
 typedef struct {
     wsdk_win_t                  win;
-    surface_dengue_snapshot_t   snap;
-    surface_dengue_snapshot_t   work;
+    surface_dengue_snapshot_t   snap;      /**< Readings available to paint */
+    surface_dengue_snapshot_t   work;   /**< Results of the current refresh */
     surface_dengue_geo_stream_t geo;
     surface_dengue_nea_stream_t nea;
     dsync_step_t                step;
-    uint32_t                    http_id;
+    uint32_t                    http_id;         /**< Zero between requests */
     uint8_t                     got_geo;
     uint8_t                     got_nea;
     uint8_t                     sync_pressed;
-    char                        geo_postal[8];
+    char                        geo_postal[8];   /**< Postal code for the cached coordinates */
     int32_t                     geo_lat_e5;
     int32_t                     geo_lon_e5;
     char                        geo_area[32];
     char                        s3_host[64];
     char                        s3_path[2176];
-    uint8_t                     small_buf[DENGUE_SMALL_CAP];
+    uint8_t                     small_buf[DENGUE_SMALL_CAP];   /**< Response text for lookup and download URLs */
     size_t                      small_len;
-    uint32_t                    cfg_stamp;
-    int64_t                     last_poll_us;
-    int64_t                     next_auto_us;
+    uint32_t                    cfg_stamp;   /**< Time and size stamp of the settings file */
+    int64_t                     last_poll_us;   /**< Last settings poll in microseconds */
+    int64_t                     next_auto_us;   /**< Deadline for the next automatic refresh */
 } dengue_app_t;
 
 typedef struct {
@@ -59,6 +83,11 @@ typedef struct {
     tiku_rect_t card_year;
 } dengue_layout_t;
 
+/*---------------------------------------------------------------------------*/
+/* WINDOW LAYOUT                                                             */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Place the distance panel, case totals and refresh button. */
 static dengue_layout_t dengue_layout(tiku_rect_t r)
 {
     dengue_layout_t l;
@@ -76,6 +105,11 @@ static dengue_layout_t dengue_layout(tiku_rect_t r)
     return l;
 }
 
+/*---------------------------------------------------------------------------*/
+/* SAVED READINGS                                                            */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Save the location and observations for the next session. */
 static void dengue_save(dengue_app_t *st)
 {
     char buf[256];
@@ -94,6 +128,7 @@ static void dengue_save(dengue_app_t *st)
     }
 }
 
+/** @brief Read the postal code and cached readings from the widget settings. */
 static int dengue_load_store(dengue_app_t *st, int initial)
 {
     char val[64], norm[8];
@@ -143,6 +178,11 @@ static int dengue_load_store(dengue_app_t *st, int initial)
     return postal_changed;
 }
 
+/*---------------------------------------------------------------------------*/
+/* REPORT DOWNLOADS                                                          */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Cancel any outstanding request before starting the next download. */
 static void dengue_start_step(dengue_app_t *st, dsync_step_t step)
 {
     char url[2304];
@@ -190,6 +230,7 @@ static void dengue_start_step(dengue_app_t *st, dsync_step_t step)
     st->step = DSYNC_IDLE;
 }
 
+/** @brief Reuse the coordinates if the postal code matches the cached lookup. */
 static void dengue_begin_sync(dengue_app_t *st)
 {
     st->work = st->snap;
@@ -217,6 +258,10 @@ static void dengue_begin_sync(dengue_app_t *st)
     wsdk_redraw(&st->win);
 }
 
+/**
+ * @brief Merge completed reports into the display, retaining missing
+ *        readings.
+ */
 static void dengue_finish_sync(dengue_app_t *st)
 {
     st->step = DSYNC_IDLE;
@@ -264,6 +309,7 @@ static void dengue_finish_sync(dengue_app_t *st)
     wsdk_redraw(&st->win);
 }
 
+/** @brief Drain response chunks into the parser for the current request. */
 static void dengue_pump_sync(dengue_app_t *st)
 {
     tiku_app_http_status_t hs;
@@ -353,6 +399,11 @@ static void dengue_pump_sync(dengue_app_t *st)
     }
 }
 
+/*---------------------------------------------------------------------------*/
+/* ALERTS AND DRAWING                                                        */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Classify the nearest cluster by distance and reported case count. */
 static int dengue_alert_level(const surface_dengue_snapshot_t *snap)
 {
     if (snap->cluster_count == 0u) return 0;
@@ -362,6 +413,7 @@ static int dengue_alert_level(const surface_dengue_snapshot_t *snap)
     return 0;
 }
 
+/** @brief Draw the latest cluster distance, refresh status and case totals. */
 static void dengue_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 {
     dengue_app_t *st = ctx;
@@ -538,6 +590,11 @@ static void dengue_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     tiku_clip_set(s, saved);
 }
 
+/*---------------------------------------------------------------------------*/
+/* EVENTS AND LIFECYCLE                                                      */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Handle a request to refresh the displayed reports. */
 static int dengue_event(void *state, const tiku_event_t *ev)
 {
     dengue_app_t *st = state;
@@ -566,6 +623,10 @@ static int dengue_event(void *state, const tiku_event_t *ev)
     return 0;
 }
 
+/**
+ * @brief Advance the current request and check the settings and refresh
+ *        time.
+ */
 static void dengue_tick(void *state, int64_t now_us)
 {
     dengue_app_t *st = state;
@@ -593,6 +654,7 @@ static void dengue_tick(void *state, int64_t now_us)
     }
 }
 
+/** @brief Cancel an active HTTP request before freeing the window state. */
 static void dengue_stop(void *state)
 {
     dengue_app_t *st = state;
@@ -605,6 +667,7 @@ static void dengue_stop(void *state)
     free(st);
 }
 
+/** @brief Initialize the last dengue report before opening the window. */
 static int dengue_start(void **state, const tiku_app_services_t *services)
 {
     dengue_app_t *st = calloc(1u, sizeof *st);
@@ -619,6 +682,10 @@ static int dengue_start(void **state, const tiku_app_services_t *services)
     *state = st;
     return 0;
 }
+
+/*---------------------------------------------------------------------------*/
+/* APPLICATION DESCRIPTOR                                                    */
+/*---------------------------------------------------------------------------*/
 
 static const tiku_app_descriptor_t dengue_desc = {
     .id    = "org.tikuos.widget.dengue",

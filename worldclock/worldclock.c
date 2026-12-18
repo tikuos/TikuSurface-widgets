@@ -1,31 +1,58 @@
 /*
+ * Tiku Operating System v0.06
+ * Simple. Persistent. Intelligent.
+ * http://tiku-os.org
+ *
  * Authors: Ambuj Varshney <ambuj@tiku-os.org>
- * worldclock.c - standalone loadable World Clock desktop widget (.tsp).
+ *
+ * worldclock.c - Clocks for multiple cities
+ *
+ * Applies each city's configured UTC offset to the current time and displays
+ * the result in 12-hour or 24-hour form.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
+
+/*---------------------------------------------------------------------------*/
+/* INCLUDES                                                                  */
+/*---------------------------------------------------------------------------*/
+
 #include "widget_sdk_util.h"
 #include <time.h>
+
+/*---------------------------------------------------------------------------*/
+/* CONSTANTS                                                                 */
+/*---------------------------------------------------------------------------*/
 
 #define WCLK_W          272
 #define WCLK_H          246
 #define WCLK_MAX        4
 #define WCLK_STORE_PATH "/data/ts/worldclock"
 
+/*---------------------------------------------------------------------------*/
+/* PRIVATE TYPES                                                             */
+/*---------------------------------------------------------------------------*/
+
 typedef struct {
     char label[16];
-    int  offset_min;
+    int  offset_min;   /**< Minutes east of UTC, negative to the west */
 } wclk_city_t;
 
 typedef struct {
     wsdk_win_t  win;
     int         use_24h;
     int         count;
-    int         shown_min;
-    int64_t     last_poll_us;
-    uint32_t    cfg_stamp;
+    int         shown_min;      /**< Last minute drawn, initially -1 */
+    int64_t     last_poll_us;   /**< Last settings poll in microseconds */
+    uint32_t    cfg_stamp;   /**< Time and size stamp of the settings file */
     wclk_city_t cities[WCLK_MAX];
 } wclk_app_t;
 
+/*---------------------------------------------------------------------------*/
+/* CITY SETTINGS                                                             */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Decode a city label and signed UTC offset in minutes. */
 static int wclk_parse_tok(const char *s, size_t n, wclk_city_t *out)
 {
     const char *colon = memchr(s, ':', n);
@@ -65,6 +92,7 @@ static int wclk_parse_tok(const char *s, size_t n, wclk_city_t *out)
     return 1;
 }
 
+/** @brief Set the displayed cities from the configured list. */
 static void wclk_apply_cities(wclk_app_t *st, const char *spec)
 {
     wclk_city_t parsed[WCLK_MAX];
@@ -87,6 +115,7 @@ static void wclk_apply_cities(wclk_app_t *st, const char *spec)
     }
 }
 
+/** @brief Load the city list and clock display preferences. */
 static void wclk_load_cfg(wclk_app_t *st)
 {
     char val[160];
@@ -96,11 +125,17 @@ static void wclk_load_cfg(wclk_app_t *st)
     st->cfg_stamp = wsdk_file_stamp(WCLK_STORE_PATH);
 }
 
+/*---------------------------------------------------------------------------*/
+/* TIME DISPLAY                                                              */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Place the time format selector in the window. */
 static tiku_rect_t wclk_fmt_pill(tiku_rect_t r)
 {
     return (tiku_rect_t){ r.x + r.w - 64, r.y + 6, 54, 24 };
 }
 
+/** @brief Draw the day or night indicator for a city's local time. */
 static void wclk_draw_daynight(tiku_surface_t *s, int cx, int cy, int is_day)
 {
     if (is_day) {
@@ -122,6 +157,7 @@ static void wclk_draw_daynight(tiku_surface_t *s, int cx, int cy, int is_day)
     }
 }
 
+/** @brief Format a signed offset from UTC for the city label. */
 static void wclk_format_offset(int off_min, char *buf, size_t cap)
 {
     int abs_m = off_min < 0 ? -off_min : off_min;
@@ -130,6 +166,7 @@ static void wclk_format_offset(int off_min, char *buf, size_t cap)
     else snprintf(buf, cap, "UTC%c%d", off_min < 0 ? '-' : '+', h);
 }
 
+/** @brief Display the current time at each configured offset. */
 static void wclk_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 {
     wclk_app_t *st = ctx;
@@ -181,6 +218,11 @@ static void wclk_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     }
 }
 
+/*---------------------------------------------------------------------------*/
+/* EVENTS AND LIFECYCLE                                                      */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Toggle the clock between 12-hour and 24-hour display. */
 static int wclk_event(void *state, const tiku_event_t *ev)
 {
     wclk_app_t *st = state;
@@ -195,6 +237,7 @@ static int wclk_event(void *state, const tiku_event_t *ev)
     return 0;
 }
 
+/** @brief Check for changes to the city list or the displayed minute. */
 static void wclk_tick(void *state, int64_t now_us)
 {
     wclk_app_t *st = state;
@@ -223,6 +266,7 @@ static void wclk_tick(void *state, int64_t now_us)
     }
 }
 
+/** @brief Release the window resources and free the widget state. */
 static void wclk_stop(void *state)
 {
     wclk_app_t *st = state;
@@ -231,6 +275,7 @@ static void wclk_stop(void *state)
     free(st);
 }
 
+/** @brief Initialize the city list before opening the window. */
 static int wclk_start(void **state, const tiku_app_services_t *services)
 {
     static const wclk_city_t def_cities[WCLK_MAX] = {
@@ -254,6 +299,10 @@ static int wclk_start(void **state, const tiku_app_services_t *services)
     *state = st;
     return 0;
 }
+
+/*---------------------------------------------------------------------------*/
+/* APPLICATION DESCRIPTOR                                                    */
+/*---------------------------------------------------------------------------*/
 
 static const tiku_app_descriptor_t worldclock_desc = {
     .id    = "org.tikuos.widget.worldclock",

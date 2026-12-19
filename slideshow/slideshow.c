@@ -94,13 +94,13 @@ static void slide_scan(slide_app_t *st, const char *dir_path)
     closedir(d);
     for (int i = 1; i < st->count; i++) {
         char key[SLIDE_PATH_MAX];
-        snprintf(key, sizeof key, "%s", st->paths[i]);
+        wsdk_copy(key, sizeof key, st->paths[i]);
         int j = i - 1;
         while (j >= 0 && strcmp(st->paths[j], key) > 0) {
-            snprintf(st->paths[j + 1], SLIDE_PATH_MAX, "%s", st->paths[j]);
+            wsdk_copy(st->paths[j + 1], SLIDE_PATH_MAX, st->paths[j]);
             j--;
         }
-        snprintf(st->paths[j + 1], SLIDE_PATH_MAX, "%s", key);
+        wsdk_copy(st->paths[j + 1], SLIDE_PATH_MAX, key);
     }
 }
 

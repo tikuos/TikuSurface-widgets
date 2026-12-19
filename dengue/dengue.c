@@ -165,13 +165,13 @@ static int dengue_load_store(dengue_app_t *st, int initial)
             if (v <= 999999u) st->snap.cases_year = (uint32_t)v;
         }
         if (wsdk_kv_read(DENGUE_STORE_PATH, "week", val, sizeof val) && val[0]) {
-            snprintf(st->snap.week_label, sizeof st->snap.week_label, "%s", val);
+            wsdk_copy(st->snap.week_label, sizeof st->snap.week_label, val);
         }
         if (wsdk_kv_read(DENGUE_STORE_PATH, "year", val, sizeof val) && val[0]) {
-            snprintf(st->snap.year_label, sizeof st->snap.year_label, "%s", val);
+            wsdk_copy(st->snap.year_label, sizeof st->snap.year_label, val);
         }
         if (wsdk_kv_read(DENGUE_STORE_PATH, "updated", val, sizeof val) && val[0]) {
-            snprintf(st->snap.updated, sizeof st->snap.updated, "%s", val);
+            wsdk_copy(st->snap.updated, sizeof st->snap.updated, val);
         }
     }
     st->cfg_stamp = wsdk_file_stamp(DENGUE_STORE_PATH);

@@ -1,0 +1,9 @@
+title=Status
+icon=section_radio
+desc=Newest incident of service status pages
+file=/data/ts/status
+group=Status Pages
+key=pages
+label=Hosts:
+default=www.githubstatus.com www.cloudflarestatus.com status.python.org
+hint=Up to six hosts that serve /history.atom

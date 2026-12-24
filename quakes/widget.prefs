@@ -1,0 +1,9 @@
+title=Quakes
+icon=app_sensors
+desc=Latest earthquakes from the USGS
+file=/data/ts/quakes
+group=USGS Summary Feed
+key=feed
+label=Feed:
+default=4.5_day
+hint=Such as 4.5_day, 2.5_day or significant_week

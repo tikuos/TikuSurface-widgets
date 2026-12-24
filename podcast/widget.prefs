@@ -1,0 +1,9 @@
+title=Podcast
+icon=section_radio
+desc=Newest episodes of a podcast feed
+file=/data/ts/podcast
+group=Podcast Feed
+key=url
+label=URL:
+default=https://podcasts.files.bbci.co.uk/p02nq0gn.rss
+hint=Address of an RSS podcast feed

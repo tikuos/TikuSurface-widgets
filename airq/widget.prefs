@@ -1,0 +1,9 @@
+title=Air & UV
+icon=app_sensors
+desc=Air quality, UV index & rain in 2 h
+file=/data/ts/airq
+group=Place
+key=place
+label=Place:
+default=Singapore
+hint=City name, or latitude,longitude in degrees

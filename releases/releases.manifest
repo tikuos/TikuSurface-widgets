@@ -1,0 +1,7 @@
+version=1
+id=org.tikuos.widget.releases
+name=Releases
+module=releases.so
+heap_bytes=262144
+category=widgets
+icon=tool_inspector

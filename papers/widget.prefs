@@ -1,0 +1,9 @@
+title=Papers
+icon=app_notes
+desc=Newest arXiv submissions by category
+file=/data/ts/papers
+group=arXiv Categories
+key=cats
+label=Categories:
+default=cs.OS cs.NI cs.AR
+hint=Up to four category names such as cs.OS

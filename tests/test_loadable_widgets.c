@@ -19,6 +19,7 @@
 
 #include "tiku_app.h"
 #include "tiku_app_http.h"
+#include "widget_feedlist.h"
 #include "tiku_font.h"
 #include "tiku_gfx.h"
 #include "tiku_iconpaint.h"
@@ -90,6 +91,13 @@ extern const tiku_app_descriptor_t widget_counter_app;
 extern const tiku_app_descriptor_t widget_smarthome_app;
 extern const tiku_app_descriptor_t widget_media_app;
 extern const tiku_app_descriptor_t widget_telemetry_app;
+extern const tiku_app_descriptor_t widget_rates_app;
+extern const tiku_app_descriptor_t widget_airq_app;
+extern const tiku_app_descriptor_t widget_releases_app;
+extern const tiku_app_descriptor_t widget_status_app;
+extern const tiku_app_descriptor_t widget_papers_app;
+extern const tiku_app_descriptor_t widget_quakes_app;
+extern const tiku_app_descriptor_t widget_podcast_app;
 
 static int checks;
 static int fails;
@@ -193,6 +201,318 @@ static const char mock_nea_html[] =
     "<div><strong>Weekly dengue cases:</strong> 87 cases reported</div>"
     "</body></html>";
 
+/*---------------------------------------------------------------------------*/
+/* NETWORK WIDGET FIXTURES                                                   */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Wall clock for the network widgets: 2026-12-23 18:00:00 UTC. */
+#define TEST_NOW 1798048800u
+
+uint32_t wsdk_test_now(void)
+{
+    return TEST_NOW;
+}
+
+static const char mock_ecb_day1[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<gesmes:Envelope xmlns:gesmes=\"http://www.gesmes.org/xml/2002-08-01\">\n"
+    "<Cube>\n<Cube time='2026-12-22'>\n"
+    "<Cube currency='USD' rate='1.0700'/>\n<Cube currency='JPY' rate='172.00'/>\n"
+    "<Cube currency='GBP' rate='0.83600'/>\n<Cube currency='AUD' rate='1.6400'/>\n"
+    "<Cube currency='CNY' rate='7.7100'/>\n<Cube currency='SGD' rate='1.4400'/>\n"
+    "</Cube>\n</Cube>\n</gesmes:Envelope>";
+
+static const char mock_ecb_day2[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<gesmes:Envelope xmlns:gesmes=\"http://www.gesmes.org/xml/2002-08-01\">\n"
+    "<Cube>\n<Cube time='2026-12-23'>\n"
+    "<Cube currency='USD' rate='1.0678'/>\n<Cube currency='JPY' rate='172.73'/>\n"
+    "<Cube currency='GBP' rate='0.83670'/>\n<Cube currency='AUD' rate='1.6312'/>\n"
+    "<Cube currency='CNY' rate='7.7100'/>\n<Cube currency='SGD' rate='1.4321'/>\n"
+    "</Cube>\n</Cube>\n</gesmes:Envelope>";
+
+static const char mock_geocode[] =
+    "{\"results\":[{\"id\":1,\"name\":\"Harbour Town\",\"latitude\":12.3456,"
+    "\"longitude\":-45.6789,\"country_code\":\"ZZ\",\"timezone\":\"UTC\"}],"
+    "\"generationtime_ms\":0.29}";
+
+static const char mock_air[] =
+    "{\"latitude\":12.3,\"longitude\":-45.7,\"current_units\":{\"time\":"
+    "\"iso8601\",\"us_aqi\":\"USAQI\",\"pm2_5\":\"ug/m3\",\"uv_index\":\"\"},"
+    "\"current\":{\"time\":\"2026-12-23T18:00\",\"interval\":3600,\"us_aqi\":89,"
+    "\"pm2_5\":14.8,\"pm10\":17.9,\"ozone\":10.0,\"nitrogen_dioxide\":32.9,"
+    "\"uv_index\":6.40}}";
+
+static const char mock_rain[] =
+    "{\"latitude\":12.3,\"minutely_15_units\":{\"time\":\"iso8601\","
+    "\"precipitation\":\"mm\"},\"minutely_15\":{\"time\":[\"2026-12-23T18:00\","
+    "\"2026-12-23T18:15\"],\"precipitation\":[0.00,0.00,0.20,0.60,1.40,0.80,"
+    "null,0.10]}}";
+
+/* The first entry is followed by enough text that a reader which stops at
+ * it leaves most of the reply unread. */
+static const char mock_release_a[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<feed xmlns=\"http://www.w3.org/2005/Atom\">\n"
+    "  <id>tag:github.com,2008:https://github.com/acme/kernel/releases</id>\n"
+    "  <link type=\"text/html\" rel=\"alternate\" href=\"https://github.com/acme/kernel/releases\"/>\n"
+    "  <title>Release notes from kernel</title>\n"
+    "  <updated>2026-12-21T10:00:00Z</updated>\n"
+    "  <entry>\n"
+    "    <id>tag:github.com,2008:Repository/1001/v4.2.0</id>\n"
+    "    <updated>2026-12-21T10:00:00Z</updated>\n"
+    "    <link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/acme/kernel/releases/tag/v4.2.0\"/>\n"
+    "    <title>Kernel 4.2.0 &amp; tools</title>\n"
+    "    <content type=\"html\">&lt;p&gt;Notes for &lt;b&gt;4.2.0&lt;/b&gt;&lt;/p&gt;</content>\n"
+    "    <author><name>builder</name></author>\n"
+    "  </entry>\n"
+    "  <entry>\n"
+    "    <id>tag:github.com,2008:Repository/1001/v4.1.9</id>\n"
+    "    <updated>2026-11-02T08:30:00Z</updated>\n"
+    "    <title>Kernel 4.1.9</title>\n"
+    "    <content type=\"html\">&lt;p&gt;Older notes that a reader of the first entry never needs."
+    " Older notes that a reader of the first entry never needs."
+    " Older notes that a reader of the first entry never needs.&lt;/p&gt;</content>\n"
+    "  </entry>\n"
+    "</feed>\n";
+
+static const char mock_release_b[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<feed xmlns=\"http://www.w3.org/2005/Atom\">\n"
+    "  <title>Release notes from sdk</title>\n"
+    "  <entry>\n"
+    "    <id>tag:github.com,2008:Repository/1002/2026.10</id>\n"
+    "    <updated>2026-10-05T12:00:00Z</updated>\n"
+    "    <title>SDK 2026.10</title>\n"
+    "    <content type=\"html\">&lt;p&gt;Notes&lt;/p&gt;</content>\n"
+    "  </entry>\n"
+    "</feed>\n";
+
+static const char mock_release_none[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<feed xmlns=\"http://www.w3.org/2005/Atom\">\n"
+    "  <title>Release notes from empty</title>\n"
+    "</feed>\n";
+
+static const char mock_status_open[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<feed xml:lang=\"en-US\" xmlns=\"http://www.w3.org/2005/Atom\">\n"
+    "  <id>tag:status.alpha.example,2005:/history</id>\n"
+    "  <title>Alpha Cloud Status - Incident History</title>\n"
+    "  <updated>2026-12-23T17:19:12Z</updated>\n"
+    "  <author>\n    <name>Alpha</name>\n  </author>\n"
+    "  <entry>\n"
+    "    <id>tag:status.alpha.example,2005:Incident/1</id>\n"
+    "    <published>2026-12-23T17:10:00Z</published>\n"
+    "    <updated>2026-12-23T17:19:12Z</updated>\n"
+    "    <title>Elevated error rates on the API</title>\n"
+    "    <content type=\"html\">&lt;p&gt; &lt;small&gt;Dec &lt;var data-var='date'&gt;23&lt;/var&gt;,"
+    " &lt;var data-var='time'&gt;17:19&lt;/var&gt; UTC&lt;/small&gt;&lt;br&gt;"
+    " &lt;strong&gt;Investigating&lt;/strong&gt; - We are looking into it. &lt;/p&gt;</content>\n"
+    "  </entry>\n"
+    "</feed>\n";
+
+static const char mock_status_clear[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<feed xml:lang=\"en-US\" xmlns=\"http://www.w3.org/2005/Atom\">\n"
+    "  <title>Beta Status - Incident History</title>\n"
+    "  <entry>\n"
+    "    <id>tag:status.beta.example,2005:Incident/9</id>\n"
+    "    <published>2027-01-05T08:00:00Z</published>\n"
+    "    <updated>2026-12-16T12:21:23Z</updated>\n"
+    "    <title>Database maintenance on 2027-01-05</title>\n"
+    "    <content type=\"html\">&lt;p&gt;&lt;small&gt;Dec 16, 12:21 UTC&lt;/small&gt;&lt;br&gt;"
+    "&lt;strong&gt;Scheduled&lt;/strong&gt; - Planned work on the database.&lt;/p&gt;</content>\n"
+    "  </entry>\n"
+    "  <entry>\n"
+    "    <id>tag:status.beta.example,2005:Incident/8</id>\n"
+    "    <published>2026-12-30T02:00:00Z</published>\n"
+    "    <updated>2026-12-15T09:00:00Z</updated>\n"
+    "    <title>Network maintenance</title>\n"
+    "    <content type=\"html\">&lt;p&gt;&lt;strong&gt;THIS IS A SCHEDULED EVENT Dec 30,"
+    " 02:00 UTC&lt;/strong&gt;&lt;/p&gt;&lt;p&gt;&lt;strong&gt;Scheduled&lt;/strong&gt;"
+    " - Planned work.&lt;/p&gt;</content>\n"
+    "  </entry>\n"
+    "  <entry>\n"
+    "    <id>tag:status.beta.example,2005:Incident/7</id>\n"
+    "    <published>2026-12-20T09:00:00Z</published>\n"
+    "    <updated>2026-12-20T11:30:00Z</updated>\n"
+    "    <title>Delayed webhook deliveries</title>\n"
+    "    <content type=\"html\">&lt;p&gt; &lt;small&gt;Dec 20, 11:30 UTC&lt;/small&gt;&lt;br&gt;"
+    " &lt;strong&gt;Resolved&lt;/strong&gt; - This incident has been resolved. &lt;/p&gt;</content>\n"
+    "  </entry>\n"
+    "</feed>\n";
+
+static const char mock_status_planned[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<feed xml:lang=\"en-US\" xmlns=\"http://www.w3.org/2005/Atom\">\n"
+    "  <title>Gamma Status - Incident History</title>\n"
+    "  <entry>\n"
+    "    <id>tag:status.beta.example,2005:Incident/9</id>\n"
+    "    <published>2027-01-05T08:00:00Z</published>\n"
+    "    <updated>2026-12-16T12:21:23Z</updated>\n"
+    "    <title>Database maintenance on 2027-01-05</title>\n"
+    "    <content type=\"html\">&lt;p&gt;&lt;small&gt;Dec 16, 12:21 UTC&lt;/small&gt;&lt;br&gt;"
+    "&lt;strong&gt;Scheduled&lt;/strong&gt; - Planned work on the database.&lt;/p&gt;</content>\n"
+    "  </entry>\n"
+    "  <entry>\n"
+    "    <id>tag:status.beta.example,2005:Incident/8</id>\n"
+    "    <published>2026-12-30T02:00:00Z</published>\n"
+    "    <updated>2026-12-15T09:00:00Z</updated>\n"
+    "    <title>Network maintenance</title>\n"
+    "    <content type=\"html\">&lt;p&gt;&lt;strong&gt;THIS IS A SCHEDULED EVENT Dec 30,"
+    " 02:00 UTC&lt;/strong&gt;&lt;/p&gt;&lt;p&gt;&lt;strong&gt;Scheduled&lt;/strong&gt;"
+    " - Planned work.&lt;/p&gt;</content>\n"
+    "  </entry>\n"
+    "</feed>\n";
+
+static const char mock_arxiv[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:arxiv=\"http://arxiv.org/schemas/atom\">\n"
+    "  <id>https://arxiv.org/api/x</id>\n"
+    "  <title>arXiv Query: search_query=cat:cs.OS</title>\n"
+    "  <updated>2026-12-23T17:58:32Z</updated>\n"
+    "  <entry>\n"
+    "    <id>http://arxiv.org/abs/2612.00001v1</id>\n"
+    "    <title>A File Store That Survives Power Loss on\n      Microwatt Sensor Nodes</title>\n"
+    "    <updated>2026-12-22T13:55:54Z</updated>\n"
+    "    <summary>We describe a store.</summary>\n"
+    "    <category term=\"cs.DC\" scheme=\"http://arxiv.org/schemas/atom\"/>\n"
+    "    <category term=\"cs.OS\" scheme=\"http://arxiv.org/schemas/atom\"/>\n"
+    "    <published>2026-12-22T13:55:54Z</published>\n"
+    "    <arxiv:primary_category term=\"cs.OS\"/>\n"
+    "    <author>\n      <name>Ada Example</name>\n    </author>\n"
+    "    <author>\n      <name>Ben Sample</name>\n    </author>\n"
+    "    <author>\n      <name>Cy Test</name>\n    </author>\n"
+    "  </entry>\n"
+    "  <entry>\n"
+    "    <id>http://arxiv.org/abs/2612.00002v2</id>\n"
+    "    <title>Scheduling Without a Tick</title>\n"
+    "    <updated>2026-12-21T05:41:17Z</updated>\n"
+    "    <summary>Short.</summary>\n"
+    "    <category term=\"cs.NI\" scheme=\"http://arxiv.org/schemas/atom\"/>\n"
+    "    <published>2026-12-20T05:41:17Z</published>\n"
+    "    <arxiv:primary_category term=\"cs.NI\"/>\n"
+    "    <author>\n      <name>Dee Solo</name>\n    </author>\n"
+    "  </entry>\n"
+    "  <entry>\n"
+    "    <id>http://arxiv.org/abs/2612.00003v1</id>\n"
+    "    <title>Radio Duty Cycles Below One Percent: Measurements From a Year of Deployment in the Field</title>\n"
+    "    <updated>2026-12-19T08:00:00Z</updated>\n"
+    "    <summary>Short.</summary>\n"
+    "    <category term=\"cs.NI\" scheme=\"http://arxiv.org/schemas/atom\"/>\n"
+    "    <published>2026-12-19T08:00:00Z</published>\n"
+    "    <arxiv:primary_category term=\"cs.NI\"/>\n"
+    "    <author>\n      <name>Eve Field</name>\n    </author>\n"
+    "    <author>\n      <name>Flo Second</name>\n    </author>\n"
+    "  </entry>\n"
+    "  <entry>\n"
+    "    <id>http://arxiv.org/abs/2612.00004v1</id>\n"
+    "    <title>Linker Scripts as Memory Contracts</title>\n"
+    "    <updated>2026-12-18T08:00:00Z</updated>\n"
+    "    <summary>Short.</summary>\n"
+    "    <category term=\"cs.AR\" scheme=\"http://arxiv.org/schemas/atom\"/>\n"
+    "    <published>2026-12-18T08:00:00Z</published>\n"
+    "    <arxiv:primary_category term=\"cs.AR\"/>\n"
+    "    <author>\n      <name>Gil Third</name>\n    </author>\n"
+    "  </entry>\n"
+    "  <entry>\n"
+    "    <id>http://arxiv.org/abs/2612.00005v1</id>\n"
+    "    <title>An Interpreter in Nine Kilobytes</title>\n"
+    "    <updated>2026-12-17T08:00:00Z</updated>\n"
+    "    <summary>Short.</summary>\n"
+    "    <category term=\"cs.OS\" scheme=\"http://arxiv.org/schemas/atom\"/>\n"
+    "    <published>2026-12-17T08:00:00Z</published>\n"
+    "    <arxiv:primary_category term=\"cs.OS\"/>\n"
+    "    <author>\n      <name>Hal Fourth</name>\n    </author>\n"
+    "  </entry>\n"
+    "  <entry>\n"
+    "    <id>http://arxiv.org/abs/2612.00006v1</id>\n"
+    "    <title>Entry Past the Row Limit</title>\n"
+    "    <updated>2026-12-16T08:00:00Z</updated>\n"
+    "    <summary>Short.</summary>\n"
+    "    <category term=\"cs.OS\" scheme=\"http://arxiv.org/schemas/atom\"/>\n"
+    "    <published>2026-12-16T08:00:00Z</published>\n"
+    "    <arxiv:primary_category term=\"cs.OS\"/>\n"
+    "    <author>\n      <name>Ivy Fifth</name>\n    </author>\n"
+    "  </entry>\n"
+    "</feed>\n";
+
+static const char mock_quakes[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:georss=\"http://www.georss.org/georss\">"
+    "<title>USGS Magnitude 4.5+ Earthquakes, Past Day</title>"
+    "<updated>2026-12-23T17:57:54Z</updated><author><name>U.S. Geological Survey</name></author>\n"
+    "<entry><id>urn:earthquake-usgs-gov:us:1</id><title>M 6.3 - 40 km N of Testville</title>"
+    "<updated>2026-12-23T16:42:18.040Z</updated>"
+    "<link rel=\"alternate\" type=\"text/html\" href=\"https://earthquake.usgs.gov/earthquakes/eventpage/us1\"/>"
+    "<summary type=\"html\"><![CDATA[<dl><dt>Time</dt><dd>2026-12-23 16:21:55 UTC</dd>"
+    "<dd>2026-12-23 16:21:55 UTC at epicenter</dd><dt>Depth</dt><dd>35.00 km (21.75 mi)</dd></dl>]]></summary>"
+    "<georss:point>-57.7781 -25.2217</georss:point><georss:elev>-35000</georss:elev>"
+    "<category label=\"Age\" term=\"Past Day\"/></entry>\n"
+    "<entry><id>urn:earthquake-usgs-gov:us:2</id><title>M 4.7 - Sample Ridge</title>"
+    "<updated>2026-12-23T09:30:00.000Z</updated>"
+    "<summary type=\"html\"><![CDATA[<dl><dt>Time</dt><dd>2026-12-23 09:00:00 UTC</dd></dl>]]></summary>"
+    "<georss:elev>-10000</georss:elev></entry>\n"
+    "<entry><id>urn:earthquake-usgs-gov:us:3</id><title>M 5.4 - 112 km SSE of Port Example, Longname Islands Region</title>"
+    "<updated>2026-12-23T07:10:00.000Z</updated>"
+    "<summary type=\"html\"><![CDATA[<dl><dt>Time</dt><dd>2026-12-23 07:00:00 UTC</dd></dl>]]></summary>"
+    "<georss:elev>-62000</georss:elev></entry>\n"
+    "<entry><id>urn:earthquake-usgs-gov:us:4</id><title>M 7.1 - Offshore Mock Trench</title>"
+    "<updated>2026-12-23T03:10:00.000Z</updated>"
+    "<summary type=\"html\"><![CDATA[<dl><dt>Time</dt><dd>2026-12-23 03:00:00 UTC</dd></dl>]]></summary>"
+    "<georss:elev>-18500</georss:elev></entry>\n"
+    "<entry><id>urn:earthquake-usgs-gov:us:5</id><title>M 4.5 - 8 km W of Placeholder</title>"
+    "<updated>2026-12-22T22:10:00.000Z</updated>"
+    "<summary type=\"html\"><![CDATA[<dl><dt>Time</dt><dd>2026-12-22 22:00:00 UTC</dd></dl>]]></summary>"
+    "<georss:elev>-5000</georss:elev></entry>\n"
+    "<entry><id>urn:earthquake-usgs-gov:us:6</id><title>M 5.0 - Central Demo Range</title>"
+    "<updated>2026-12-22T20:10:00.000Z</updated>"
+    "<summary type=\"html\"><![CDATA[<dl><dt>Time</dt><dd>2026-12-22 20:00:00 UTC</dd></dl>]]></summary>"
+    "<georss:elev>-120000</georss:elev></entry>\n"
+    "<entry><id>urn:earthquake-usgs-gov:us:7</id><title>M 4.6 - Past the Row Limit</title>"
+    "<updated>2026-12-22T19:10:00.000Z</updated>"
+    "<summary type=\"html\"><![CDATA[<dl><dt>Time</dt><dd>2026-12-22 19:00:00 UTC</dd></dl>]]></summary>"
+    "<georss:elev>-9000</georss:elev></entry>\n"
+    "</feed>";
+
+static const char mock_podcast[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<rss xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\" version=\"2.0\">\n"
+    "<channel>\n<title>The Daily Sample</title>\n<link>http://example.org</link>\n"
+    "<image><url>http://example.org/a.jpg</url><title>The Daily Sample</title></image>\n"
+    "<item>\n<title>Episode two: tides &#38; charts</title>\n"
+    "<description><p>First paragraph.</p><p>Second.</p></description>\n"
+    "<pubDate>Wed, 23 Dec 2026 15:03:00 +0000</pubDate>\n"
+    "<itunes:duration>1670</itunes:duration>\n"
+    "<enclosure url=\"http://example.org/2.mp3\" length=\"1\" type=\"audio/mpeg\"/>\n"
+    "<guid isPermaLink=\"false\">urn:sample:2</guid>\n</item>\n"
+    "<item>\n<title><![CDATA[Episode one <pilot>]]></title>\n"
+    "<pubDate>Tue, 22 Dec 2026 06:00:00 +0100</pubDate>\n"
+    "<itunes:duration>1:02:03</itunes:duration>\n"
+    "<guid>urn:sample:1</guid>\n</item>\n"
+    "<item>\n<title>A long episode title that runs past the width of the row it sits in</title>\n"
+    "<pubDate>Mon, 21 Dec 2026 15:00:00 GMT</pubDate>\n"
+    "<itunes:duration>45:10</itunes:duration>\n"
+    "<guid>urn:sample:0</guid>\n</item>\n"
+    "<item>\n<title>Short one</title>\n"
+    "<pubDate>Sun, 20 Dec 2026 15:00:00 GMT</pubDate>\n"
+    "<itunes:duration>310</itunes:duration>\n"
+    "<guid>urn:sample:-1</guid>\n</item>\n"
+    "<item>\n<title>Fifth episode</title>\n"
+    "<pubDate>Sat, 19 Dec 2026 15:00:00 GMT</pubDate>\n"
+    "<itunes:duration>2:00:00</itunes:duration>\n"
+    "<guid>urn:sample:-2</guid>\n</item>\n"
+    "<item>\n<title>Sixth episode, past the row limit</title>\n"
+    "<pubDate>Fri, 18 Dec 2026 15:00:00 GMT</pubDate>\n"
+    "<itunes:duration>600</itunes:duration>\n"
+    "<guid>urn:sample:-3</guid>\n</item>\n"
+    "<item>\n<title>Seventh episode</title>\n"
+    "<pubDate>Thu, 17 Dec 2026 15:00:00 GMT</pubDate>\n"
+    "<itunes:duration>600</itunes:duration>\n"
+    "<guid>urn:sample:-4</guid>\n</item>\n"
+    "</channel>\n</rss>\n";
+
 typedef struct {
     uint32_t    id;
     const char *body;
@@ -201,6 +521,11 @@ typedef struct {
     int         stream;
     int         active;
     int         reqs_seen;
+    int         lose;        /**< Requests to replace as soon as they start */
+    int         lose_at;     /**< Count of the one request to replace, or zero */
+    int         status;      /**< Status code reported, 200 when zero */
+    int         ecb_day2;    /**< Serve the second day's reference file */
+    char        last_url[320];
 } mock_http_t;
 
 static mock_http_t mhttp;
@@ -215,7 +540,23 @@ static uint32_t mock_http_begin(const char *url, int stream)
     else if (strstr(url, "api-open.data.gov.sg")) payload = mock_poll;
     else if (strstr(url, "s3.ap-southeast-1.amazonaws.com")) payload = mock_geojson;
     else if (strstr(url, "nea.gov.sg")) payload = mock_nea_html;
+    else if (strstr(url, "ecb.europa.eu")) {
+        payload = mhttp.ecb_day2 ? mock_ecb_day2 : mock_ecb_day1;
+    }
+    else if (strstr(url, "geocoding-api.open-meteo.com")) payload = mock_geocode;
+    else if (strstr(url, "air-quality-api.open-meteo.com")) payload = mock_air;
+    else if (strstr(url, "api.open-meteo.com")) payload = mock_rain;
+    else if (strstr(url, "github.com/acme/kernel/")) payload = mock_release_a;
+    else if (strstr(url, "github.com/acme/sdk/")) payload = mock_release_b;
+    else if (strstr(url, "github.com/acme/empty/")) payload = mock_release_none;
+    else if (strstr(url, "status.alpha.example")) payload = mock_status_open;
+    else if (strstr(url, "status.beta.example")) payload = mock_status_clear;
+    else if (strstr(url, "status.gamma.example")) payload = mock_status_planned;
+    else if (strstr(url, "export.arxiv.org")) payload = mock_arxiv;
+    else if (strstr(url, "earthquake.usgs.gov")) payload = mock_quakes;
+    else if (strstr(url, "podcast.example")) payload = mock_podcast;
     else return 0u;
+    snprintf(mhttp.last_url, sizeof mhttp.last_url, "%s", url);
 
     mhttp.id++;
     mhttp.body = payload;
@@ -224,6 +565,11 @@ static uint32_t mock_http_begin(const char *url, int stream)
     mhttp.stream = stream;
     mhttp.active = 1;
     mhttp.reqs_seen++;
+    if (mhttp.lose > 0 || mhttp.reqs_seen == mhttp.lose_at) {
+        /* A later request has taken this one's place: its owner reads IDLE. */
+        if (mhttp.lose > 0) mhttp.lose--;
+        mhttp.active = 0;
+    }
     return mhttp.id;
 }
 
@@ -265,7 +611,7 @@ void tiku_app_http_poll(uint32_t id, tiku_app_http_status_t *out)
         return;
     }
     out->req_id = id;
-    out->status_code = 200u;
+    out->status_code = mhttp.status ? (uint16_t)mhttp.status : 200u;
     out->body_len = (uint32_t)mhttp.len;
     out->avail_bytes = (uint32_t)(mhttp.len - mhttp.off);
     out->state = (mhttp.off >= mhttp.len)
@@ -516,6 +862,621 @@ static void test_generic_widget(const tiku_app_descriptor_t *app,
 }
 
 /*---------------------------------------------------------------------------*/
+/* NETWORK WIDGET TESTS                                                      */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Advance a widget by @p n ticks of 200 ms from tick count @p t. */
+static void run_ticks(const tiku_app_descriptor_t *app, void *state, int *t,
+                      int n)
+{
+    for (int i = 0; i < n; i++) {
+        (*t)++;
+        app->tick(state, (int64_t)*t * 200000LL);
+    }
+}
+
+/** @brief Read a widget's settings file as text. */
+static void read_store(const char *path, char *buf, size_t cap)
+{
+    FILE *f = fopen(wsdk_test_map_path(path), "rb");
+    size_t n = 0u;
+
+    if (f) {
+        n = fread(buf, 1, cap - 1u, f);
+        fclose(f);
+    }
+    buf[n] = '\0';
+}
+
+/** @brief Replace a widget's settings file, as Settings does. */
+static void write_store(const char *path, const char *text)
+{
+    FILE *f = fopen(wsdk_test_map_path(path), "wb");
+
+    CHECK(f != NULL);
+    if (f) {
+        fputs(text, f);
+        fclose(f);
+    }
+}
+
+/** @brief Save the window in the light and the dark theme. */
+static void save_previews(w_host_t *hc, const char *preview_dir,
+                          const char *name)
+{
+    char p[256];
+
+    if (!preview_dir) return;
+    snprintf(p, sizeof p, "%s/widget_%s_light.ppm", preview_dir, name);
+    wh_redraw(hc, 1u);
+    save_ppm(&hc->surf, p);
+    tiku_theme_set(tiku_theme_dark());
+    wh_redraw(hc, 1u);
+    snprintf(p, sizeof p, "%s/widget_%s_dark.ppm", preview_dir, name);
+    save_ppm(&hc->surf, p);
+    tiku_theme_set(NULL);
+    wh_redraw(hc, 1u);
+}
+
+/** @brief Press and release the refresh button of a network widget. */
+static void click_sync(const tiku_app_descriptor_t *app, void *state,
+                       const w_host_t *hc)
+{
+    send_click(app, state, hc->surf.w - WNET_PAD - 35, 7 + 19);
+}
+
+/** @brief Read a whole reply through the feed reader in @p step byte pieces. */
+static size_t feed_all(wfeed_t *f, const char *text, size_t step)
+{
+    size_t len = strlen(text), off = 0u;
+
+    while (off < len) {
+        size_t n = len - off < step ? len - off : step;
+        off += n;
+        if (!wfeed_feed(f, (const uint8_t *)text + off - n, n)) break;
+    }
+    return off;
+}
+
+/** @brief Check the timestamp, number, JSON and text helpers. */
+static void test_net_helpers(void)
+{
+    char out[64], l0[64], l1[64];
+    float v = 0.0f;
+    const char *end = NULL;
+
+    CHECK(wnet_parse_time("2026-12-23T18:00:00Z") == TEST_NOW);
+    CHECK(wnet_parse_time("2026-12-23T19:00:00+01:00") == TEST_NOW);
+    CHECK(wnet_parse_time("2026-12-23 18:00:00 UTC") == TEST_NOW);
+    CHECK(wnet_parse_time("2026-12-23T16:42:18.040Z") == TEST_NOW - 4662u);
+    CHECK(wnet_parse_time("Wed, 23 Dec 2026 15:03:00 +0000") == TEST_NOW - 10620u);
+    CHECK(wnet_parse_time("Tue, 22 Dec 2026 06:00:00 +0100") == TEST_NOW - 133200u);
+    CHECK(wnet_parse_time("2026-12-23") == TEST_NOW - 64800u);
+    CHECK(wnet_parse_time("2026-13-01T00:00:00Z") == 0u);
+    CHECK(wnet_parse_time("soon") == 0u);
+    CHECK(wnet_parse_time("") == 0u);
+
+    wnet_age_text(TEST_NOW, TEST_NOW - 30u, out, sizeof out);
+    CHECK(strcmp(out, "now") == 0);
+    wnet_age_text(TEST_NOW, TEST_NOW - 600u, out, sizeof out);
+    CHECK(strcmp(out, "10m") == 0);
+    wnet_age_text(TEST_NOW, TEST_NOW - 7200u, out, sizeof out);
+    CHECK(strcmp(out, "2h") == 0);
+    wnet_age_text(TEST_NOW, TEST_NOW - 86399u, out, sizeof out);
+    CHECK(strcmp(out, "23h") == 0);
+    wnet_age_text(TEST_NOW, TEST_NOW - 86400u, out, sizeof out);
+    CHECK(strcmp(out, "1d") == 0);
+    wnet_age_text(TEST_NOW, TEST_NOW - 3u * 86400u, out, sizeof out);
+    CHECK(strcmp(out, "3d") == 0);
+    wnet_age_text(TEST_NOW, TEST_NOW - 90u * 86400u, out, sizeof out);
+    CHECK(strcmp(out, "24 Sep") == 0);
+    wnet_age_text(1000u, TEST_NOW, out, sizeof out);
+    CHECK(strcmp(out, "23 Dec") == 0);
+    wnet_age_text(TEST_NOW, 0u, out, sizeof out);
+    CHECK(out[0] == '\0');
+    wnet_date_text(wnet_parse_time("2024-02-29T12:00:00Z"), out, sizeof out);
+    CHECK(strcmp(out, "29 Feb") == 0);
+
+    wnet_fmt_fixed(1.3412f, 4, out, sizeof out);
+    CHECK(strcmp(out, "1.3412") == 0);
+    wnet_fmt_fixed(-0.346f, 2, out, sizeof out);
+    CHECK(strcmp(out, "-0.35") == 0);
+    wnet_fmt_fixed(-0.01f, 1, out, sizeof out);
+    CHECK(strcmp(out, "0.0") == 0);
+    wnet_fmt_fixed(0.999f, 2, out, sizeof out);
+    CHECK(strcmp(out, "1.00") == 0);
+    wnet_fmt_fixed(89.0f, 0, out, sizeof out);
+    CHECK(strcmp(out, "89") == 0);
+    wnet_fmt_fixed(7.05f, 3, out, sizeof out);
+    CHECK(strcmp(out, "7.050") == 0);
+
+    CHECK(wnet_parse_float("172.73'/>", &v, &end) && v > 172.72f && v < 172.74f);
+    CHECK(end != NULL && *end == '\'');
+    CHECK(wnet_parse_float("-45.6789", &v, NULL) && v < -45.678f && v > -45.68f);
+    CHECK(wnet_parse_float("2.5e-3", &v, NULL) && v > 0.00249f && v < 0.00251f);
+    CHECK(!wnet_parse_float("null", &v, NULL));
+    CHECK(!wnet_parse_float("-", &v, NULL));
+
+    CHECK(wnet_json_find(mock_air, "current") != NULL &&
+          *wnet_json_find(mock_air, "current") == '{');
+    CHECK(wnet_json_float(wnet_json_find(mock_air, "current"), "us_aqi", &v) &&
+          v == 89.0f);
+    CHECK(!wnet_json_float(mock_air, "us_aqi", &v));
+    CHECK(wnet_json_str(mock_geocode, "name", out, sizeof out) &&
+          strcmp(out, "Harbour Town") == 0);
+    CHECK(!wnet_json_str(mock_geocode, "latitude", out, sizeof out));
+    CHECK(wnet_json_find(mock_geocode, "absent") == NULL);
+
+    snprintf(out, sizeof out, "q=");
+    CHECK(wnet_url_escape(out, sizeof out, "New York/x") &&
+          strcmp(out, "q=New%20York%2Fx") == 0);
+    snprintf(out, 8u, "q=");
+    CHECK(!wnet_url_escape(out, 8u, "too long a name"));
+
+    CHECK(wnet_wrap2(tiku_font_plain(), "short", 200, l0, l1, sizeof l0) == 1 &&
+          strcmp(l0, "short") == 0 && l1[0] == '\0');
+    CHECK(wnet_wrap2(tiku_font_plain(), "alpha beta gamma delta epsilon zeta",
+                     tiku_text_width(tiku_font_plain(), "alpha beta gamma") + 2,
+                     l0, l1, sizeof l0) == 2);
+    CHECK(strcmp(l0, "alpha beta gamma") == 0 && strncmp(l1, "delta", 5u) == 0);
+}
+
+/** @brief Check the feed reader on Atom and RSS replies split at every byte. */
+/** @brief Entry filter that leaves out the newest release of the mock. */
+static int keep_not_first(const wfeed_entry_t *e)
+{
+    return strcmp(e->title, "Kernel 4.2.0 & tools") != 0;
+}
+
+static void test_feed_reader(void)
+{
+    static wfeed_entry_t e[8];
+    wfeed_t f;
+    static const char commented[] =
+        "<feed><!-- <entry><title>no</title></entry> -- --><entry>"
+        "<title>a ]] b &unknown; &#x41;&#66; &amp</title><id>k</id></entry>"
+        "<entry/></feed>";
+
+    for (size_t step = 1u; step <= 47u; step += 46u) {
+        wfeed_init(&f, e, 8u);
+        CHECK(feed_all(&f, mock_arxiv, step) == strlen(mock_arxiv));
+        CHECK(f.count == 6u);
+        CHECK(e[2].authors == 2u && strcmp(e[2].author, "Eve Field") == 0);
+        CHECK(strcmp(e[5].title, "Entry Past the Row Limit") == 0);
+        CHECK(strcmp(e[0].title, "A File Store That Survives Power Loss on "
+                                 "Microwatt Sensor Nodes") == 0);
+        CHECK(strcmp(e[0].tag, "cs.OS") == 0);
+        CHECK(e[0].authors == 3u && strcmp(e[0].author, "Ada Example") == 0);
+        CHECK(strcmp(e[0].ident, "http://arxiv.org/abs/2612.00001v1") == 0);
+        CHECK(strcmp(e[0].published, "2026-12-22T13:55:54Z") == 0);
+        CHECK(strcmp(e[0].body, "We describe a store.") == 0);
+        CHECK(e[1].authors == 1u && strcmp(e[1].tag, "cs.NI") == 0);
+        CHECK(strcmp(e[1].updated, "2026-12-21T05:41:17Z") == 0);
+        CHECK(strncmp(f.feed_title, "arXiv Query: search_query=cat:cs.OS", 35u) == 0);
+
+        wfeed_init(&f, e, 4u);
+        (void)feed_all(&f, mock_status_open, step);
+        CHECK(f.count == 1u);
+        CHECK(strstr(e[0].body, "<strong>Investigating</strong> - We are") != NULL);
+        CHECK(strcmp(f.feed_title, "Alpha Cloud Status - Incident History") == 0);
+        CHECK(e[0].authors == 0u && e[0].author[0] == '\0');
+
+        wfeed_init(&f, e, 8u);
+        (void)feed_all(&f, mock_podcast, step);
+        CHECK(f.count == 7u);
+        CHECK(strcmp(e[0].title, "Episode two: tides & charts") == 0);
+        CHECK(strcmp(e[0].body, "First paragraph. Second.") == 0);
+        CHECK(strcmp(e[0].extra, "1670") == 0);
+        CHECK(strcmp(e[0].ident, "urn:sample:2") == 0);
+        CHECK(strcmp(e[0].published, "Wed, 23 Dec 2026 15:03:00 +0000") == 0);
+        CHECK(strcmp(e[1].title, "Episode one <pilot>") == 0);
+        CHECK(strcmp(e[1].extra, "1:02:03") == 0);
+        CHECK(strcmp(f.feed_title, "The Daily Sample") == 0);
+
+        wfeed_init(&f, e, 8u);
+        (void)feed_all(&f, mock_quakes, step);
+        CHECK(f.count == 7u);
+        CHECK(strcmp(e[0].title, "M 6.3 - 40 km N of Testville") == 0);
+        CHECK(strcmp(e[0].extra, "-35000") == 0);
+        CHECK(strncmp(e[0].body, "<dl><dt>Time</dt><dd>2026-12-23 16:21:55 UTC",
+                      44u) == 0);
+        CHECK(strcmp(e[0].tag, "Past Day") == 0 && e[1].tag[0] == '\0');
+
+        /* The reader reports that it is full before the reply ends. */
+        wfeed_init(&f, e, 1u);
+        CHECK(feed_all(&f, mock_release_a, step) < strlen(mock_release_a));
+        CHECK(f.count == 1u);
+        CHECK(strcmp(e[0].title, "Kernel 4.2.0 & tools") == 0);
+        CHECK(strcmp(e[0].body, "<p>Notes for <b>4.2.0</b></p>") == 0);
+
+        wfeed_init(&f, e, 4u);
+        (void)feed_all(&f, commented, step);
+        CHECK(f.count == 1u && f.feed_title[0] == '\0');
+        CHECK(strcmp(e[0].title, "a ]] b &unknown; AB &amp") == 0);
+        CHECK(strcmp(e[0].ident, "k") == 0);
+    }
+
+    /* The filter leaves an entry out without using its place. */
+    for (size_t step = 1u; step <= 47u; step += 46u) {
+        wfeed_init(&f, e, 2u);
+        f.keep = keep_not_first;
+        (void)feed_all(&f, mock_release_a, step);
+        CHECK(f.count == 1u && strcmp(e[0].title, "Kernel 4.1.9") == 0);
+    }
+
+    /* In head-only mode an entry is stored where its text starts, and the
+     * elements after that point reach neither the entry nor the feed. */
+    for (size_t step = 1u; step <= 47u; step += 46u) {
+        static const char late[] =
+            "<feed><entry><id>a</id><title>One</title><content>x</content>"
+            "<title>Late</title><author><name>N</name></author></entry>"
+            "<entry><title>Two</title><summary>y</summary></entry></feed>";
+        size_t used;
+
+        wfeed_init(&f, e, 1u);
+        f.head_only = 1u;
+        used = feed_all(&f, mock_release_a, step);
+        CHECK(f.count == 1u && used <= (size_t)(strstr(mock_release_a,
+              "<content") - mock_release_a) + 21u + step);
+        CHECK(strcmp(e[0].title, "Kernel 4.2.0 & tools") == 0);
+        CHECK(strcmp(e[0].updated, "2026-12-21T10:00:00Z") == 0);
+        CHECK(e[0].body[0] == '\0' && e[0].author[0] == '\0');
+
+        wfeed_init(&f, e, 4u);
+        f.head_only = 1u;
+        (void)feed_all(&f, late, step);
+        CHECK(f.count == 2u && f.feed_title[0] == '\0');
+        CHECK(strcmp(e[0].title, "One") == 0 && e[0].author[0] == '\0');
+        CHECK(strcmp(e[1].title, "Two") == 0 && e[1].body[0] == '\0');
+    }
+
+    /* A field longer than its storage is cut and stays terminated. */
+    {
+        static char big[1200];
+        size_t n = (size_t)snprintf(big, sizeof big, "<feed><entry><title>");
+        memset(big + n, 'x', 600u);
+        snprintf(big + n + 600u, sizeof big - n - 600u, "</title></entry></feed>");
+        wfeed_init(&f, e, 4u);
+        (void)feed_all(&f, big, 47u);
+        CHECK(f.count == 1u && strlen(e[0].title) == WFEED_TITLE_MAX - 1u);
+    }
+}
+
+/**
+ * @brief Fetch two publications, change the currency list, then lose a
+ *        request and fail one.
+ */
+static void test_rates(const char *preview_dir)
+{
+    const tiku_app_descriptor_t *app = &widget_rates_app;
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    void *state = NULL;
+    char store[512];
+    int t = 0;
+
+    memset(&mhttp, 0, sizeof mhttp);
+    init_host(&hc, &svcs);
+    CHECK(app->start(&state, &svcs) == 0);
+    CHECK(state != NULL && hc.surf.w == 296 && hc.surf.h == 259);
+    CHECK(mhttp.reqs_seen == 0);
+
+    run_ticks(app, state, &t, 30);
+    CHECK(mhttp.reqs_seen == 1);
+    read_store("/data/ts/rates", store, sizeof store);
+    CHECK(strstr(store, "pairs=SGD USD EUR JPY GBP CNY AUD\n") != NULL);
+    CHECK(strstr(store, "\ndate=2026-12-22\n") != NULL);
+    CHECK(strstr(store, "\ncur=1.44000,1.07000,1.00000,172.00000,0.83600,"
+                        "7.71000,1.64000\n") != NULL);
+    CHECK(strstr(store, "\nprev_date=\n") != NULL);
+
+    /* The next publication moves the first one to the previous set. */
+    mhttp.ecb_day2 = 1;
+    click_sync(app, state, &hc);
+    run_ticks(app, state, &t, 10);
+    CHECK(mhttp.reqs_seen == 2);
+    read_store("/data/ts/rates", store, sizeof store);
+    CHECK(strstr(store, "\ndate=2026-12-23\n") != NULL);
+    CHECK(strstr(store, "\ncur=1.43210,1.06780,") != NULL);
+    CHECK(strstr(store, "\nprev_date=2026-12-22\n") != NULL);
+    CHECK(strstr(store, "\nprev=1.44000,1.07000,") != NULL);
+    save_previews(&hc, preview_dir, "rates");
+
+    /* The same publication again leaves the previous set alone. */
+    click_sync(app, state, &hc);
+    run_ticks(app, state, &t, 10);
+    CHECK(mhttp.reqs_seen == 3);
+    read_store("/data/ts/rates", store, sizeof store);
+    CHECK(strstr(store, "\nprev_date=2026-12-22\n") != NULL);
+
+    /* A replaced request is tried again four schedule units later. */
+    mhttp.lose = 1;
+    click_sync(app, state, &hc);
+    run_ticks(app, state, &t, 10);
+    CHECK(mhttp.reqs_seen == 4);
+    run_ticks(app, state, &t, 5);
+    CHECK(mhttp.reqs_seen == 4);
+    run_ticks(app, state, &t, 15);
+    CHECK(mhttp.reqs_seen == 5);
+
+    /* A reply with an error status is not stored and waits 60 units. */
+    mhttp.status = 500;
+    mhttp.ecb_day2 = 0;
+    click_sync(app, state, &hc);
+    run_ticks(app, state, &t, 60);
+    CHECK(mhttp.reqs_seen == 6);
+    read_store("/data/ts/rates", store, sizeof store);
+    CHECK(strstr(store, "\ndate=2026-12-23\n") != NULL);
+    mhttp.status = 0;
+    run_ticks(app, state, &t, 300);
+    CHECK(mhttp.reqs_seen == 7);
+
+    /* A new list from Settings drops the saved rates and fetches at once. */
+    write_store("/data/ts/rates", "pairs=usd eur\n");
+    run_ticks(app, state, &t, 10);
+    CHECK(mhttp.reqs_seen == 8);
+    read_store("/data/ts/rates", store, sizeof store);
+    CHECK(strstr(store, "pairs=usd eur\nfor=usd eur\ndate=2026-12-22\n"
+                        "cur=1.07000,1.00000\nprev_date=\n") != NULL);
+
+    /* A list with a token that is not a code falls back to the default. */
+    write_store("/data/ts/rates", "pairs=USD EURO\n");
+    run_ticks(app, state, &t, 10);
+    read_store("/data/ts/rates", store, sizeof store);
+    CHECK(strstr(store, "pairs=SGD USD EUR JPY GBP CNY AUD\n") != NULL);
+
+    {
+        tiku_event_t esc = { .type = TIKU_EVENT_KEY_DOWN, .key = TIKU_KEY_ESCAPE };
+        CHECK(app->event(state, &esc) == 1);
+    }
+    app->stop(state);
+    free(hc.px);
+}
+
+/** @brief Resolve a place by name, then take coordinates from Settings. */
+static void test_airq(const char *preview_dir)
+{
+    const tiku_app_descriptor_t *app = &widget_airq_app;
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    void *state = NULL;
+    char store[512];
+    int t = 0;
+
+    memset(&mhttp, 0, sizeof mhttp);
+    write_store("/data/ts/airq", "place=Harbour Town\n");
+    init_host(&hc, &svcs);
+    CHECK(app->start(&state, &svcs) == 0);
+    CHECK(state != NULL && hc.surf.w == 296 && hc.surf.h == 271);
+
+    run_ticks(app, state, &t, 40);
+    CHECK(mhttp.reqs_seen == 3);
+    CHECK(strstr(mhttp.last_url, "api.open-meteo.com/v1/forecast?"
+                                 "latitude=12.3456&longitude=-45.6789&") != NULL);
+    read_store("/data/ts/airq", store, sizeof store);
+    CHECK(strstr(store, "place=Harbour Town\ngeo_for=Harbour Town\n"
+                        "name=Harbour Town, ZZ\nlat=12.3456\nlon=-45.6789\n") != NULL);
+    CHECK(strstr(store, "aqi=89\npm25=14.8\npm10=17.9\no3=10.0\nno2=32.9\n"
+                        "uv=6.4\n") != NULL);
+    save_previews(&hc, preview_dir, "airq");
+
+    /* The coordinates are kept: a refresh skips the geocoding request. */
+    click_sync(app, state, &hc);
+    run_ticks(app, state, &t, 20);
+    CHECK(mhttp.reqs_seen == 5);
+
+    /* Coordinates from Settings need no geocoding request. */
+    write_store("/data/ts/airq", "place=1.5, 2.5\n");
+    run_ticks(app, state, &t, 20);
+    CHECK(mhttp.reqs_seen == 7);
+    CHECK(strstr(mhttp.last_url, "latitude=1.5000&longitude=2.5000&") != NULL);
+
+    app->stop(state);
+    free(hc.px);
+
+    /* A second start shows the saved readings before any request. */
+    memset(&mhttp, 0, sizeof mhttp);
+    init_host(&hc, &svcs);
+    CHECK(app->start(&state, &svcs) == 0);
+    read_store("/data/ts/airq", store, sizeof store);
+    CHECK(strstr(store, "aqi=89\n") != NULL && mhttp.reqs_seen == 0);
+    app->stop(state);
+    free(hc.px);
+}
+
+/** @brief Open a feed list widget and run its first refresh. */
+static wfl_t *start_list(const tiku_app_descriptor_t *app, w_host_t *hc,
+                         tiku_app_services_t *svcs, int *t)
+{
+    void *state = NULL;
+
+    memset(&mhttp, 0, sizeof mhttp);
+    init_host(hc, svcs);
+    CHECK(app->start(&state, svcs) == 0);
+    CHECK(state != NULL);
+    *t = 0;
+    run_ticks(app, state, t, 120);
+    return state;
+}
+
+/** @brief Send Escape, expect a close request and free the widget. */
+static void stop_list(const tiku_app_descriptor_t *app, wfl_t *w, w_host_t *hc)
+{
+    tiku_event_t esc = { .type = TIKU_EVENT_KEY_DOWN, .key = TIKU_KEY_ESCAPE };
+
+    CHECK(app->event(w, &esc) == 1);
+    app->stop(w);
+    free(hc->px);
+}
+
+/** @brief One row per repository, with an empty feed and an early stop. */
+static void test_releases(const char *preview_dir)
+{
+    const tiku_app_descriptor_t *app = &widget_releases_app;
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    wfl_t *w;
+    int t;
+
+    write_store("/data/ts/releases",
+                "repos=acme/sdk acme/empty acme/kernel not-a-repo acme/sdk\n");
+    w = start_list(app, &hc, &svcs, &t);
+    CHECK(hc.surf.w == 296 && hc.surf.h == 7 + 38 + 1 + 22 + 3 * 40 + 11);
+    CHECK(mhttp.reqs_seen == 3 && w->count == 3u);
+    CHECK(w->rows[0].state == WFL_ROW_ENTRY &&
+          strcmp(w->rows[0].label, "acme/sdk") == 0 &&
+          strcmp(w->rows[0].entry.title, "SDK 2026.10") == 0);
+    CHECK(w->rows[1].state == WFL_ROW_EMPTY);
+    CHECK(w->rows[2].state == WFL_ROW_ENTRY &&
+          strcmp(w->rows[2].entry.ident,
+                 "tag:github.com,2008:Repository/1001/v4.2.0") == 0);
+    CHECK(strstr(mhttp.last_url, "https://github.com/acme/kernel/releases.atom") != NULL);
+    /* The request for the last repository ended where the notes of its
+     * newest release start: at most one read past the end of that tag. */
+    CHECK(!mhttp.active &&
+          mhttp.off <= (size_t)(strstr(mock_release_a, "<content") -
+                                mock_release_a) + 21u + 47u);
+    CHECK(w->core.sched.synced && !w->core.sched.failed);
+    save_previews(&hc, preview_dir, "releases");
+
+    /* A replaced request resumes at its repository, not at the first. */
+    mhttp.lose_at = 5;
+    click_sync(app, w, &hc);
+    run_ticks(app, w, &t, 12);
+    CHECK(mhttp.reqs_seen == 5 && w->step == 1u && w->running);
+    run_ticks(app, w, &t, 80);
+    CHECK(mhttp.reqs_seen == 7 && !w->running);
+    CHECK(w->rows[2].state == WFL_ROW_ENTRY && w->core.sched.synced);
+    stop_list(app, w, &hc);
+}
+
+/** @brief One row per status page, with an open and an ended incident. */
+static void test_status(const char *preview_dir)
+{
+    const tiku_app_descriptor_t *app = &widget_status_app;
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    wfl_t *w;
+    char caption[72];
+    int t;
+
+    write_store("/data/ts/status",
+                "pages=status.alpha.example status.beta.example down.example "
+                "status.gamma.example nodots more.example\n");
+    w = start_list(app, &hc, &svcs, &t);
+    CHECK(mhttp.reqs_seen == 3 && w->count == 4u);
+    CHECK(w->rows[0].state == WFL_ROW_ENTRY &&
+          strcmp(w->rows[0].entry.title, "Elevated error rates on the API") == 0);
+    CHECK(strcmp(w->rows[1].feed_title, "Beta Status - Incident History") == 0);
+    CHECK(w->rows[2].state == WFL_ROW_ERROR);
+    /* Maintenance that has not started is passed over: the row shows the
+     * incident after it, and a feed with nothing else shows no incident. */
+    CHECK(w->rows[1].state == WFL_ROW_ENTRY &&
+          strcmp(w->rows[1].entry.title, "Delayed webhook deliveries") == 0);
+    CHECK(w->rows[3].state == WFL_ROW_EMPTY &&
+          strcmp(w->rows[3].feed_title, "Gamma Status - Incident History") == 0);
+    w->spec->caption(w, caption, sizeof caption);
+    CHECK(strcmp(caption, "1 with an open incident") == 0);
+    /* The dot is red for an incident under investigation, green for one
+     * that has ended and grey for a page that did not answer. */
+    {
+        const tiku_font_t *bold = tiku_font_bold();
+        const tiku_font_t *sf = tiku_font_small();
+        int cy = 68 + 2 + (40 - (bold->height + 2 + sf->height)) / 2 +
+                 bold->height / 2;
+        wh_redraw(&hc, 1u);
+        CHECK(hc.surf.px[cy * hc.surf.stride + 23] ==
+              tiku_theme_color(TIKU_RGB(0xdc, 0x26, 0x26)));
+        CHECK(hc.surf.px[(cy + 40) * hc.surf.stride + 23] ==
+              tiku_theme_color(TIKU_RGB(0x16, 0xa3, 0x4a)));
+        CHECK(hc.surf.px[(cy + 80) * hc.surf.stride + 23] ==
+              tiku_dim(TIKU_C_TEXT, TIKU_C_DOC));
+    }
+    save_previews(&hc, preview_dir, "status");
+    stop_list(app, w, &hc);
+}
+
+/** @brief The newest submissions of the default categories. */
+static void test_papers(const char *preview_dir)
+{
+    const tiku_app_descriptor_t *app = &widget_papers_app;
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    wfl_t *w;
+    int t;
+
+    w = start_list(app, &hc, &svcs, &t);
+    CHECK(mhttp.reqs_seen == 1 && w->count == 5u);
+    /* The request ended at the fifth entry of a reply that holds six. */
+    CHECK(mhttp.off < mhttp.len && !mhttp.active);
+    CHECK(strstr(mhttp.last_url, "search_query=cat:cs.OS+OR+cat:cs.NI+OR+cat:cs.AR"
+                                 "&sortBy=submittedDate&sortOrder=descending"
+                                 "&max_results=5") != NULL);
+    CHECK(strcmp(w->rows[1].entry.title, "Scheduling Without a Tick") == 0);
+    CHECK(wfl_entry_time(&w->rows[1].entry, 1) ==
+          wnet_parse_time("2026-12-20T05:41:17Z"));
+    save_previews(&hc, preview_dir, "papers");
+
+    /* A category list from Settings replaces the rows at once. */
+    write_store("/data/ts/papers", "cats=eess.SP bad/cat cs.AR\n");
+    run_ticks(app, w, &t, 10);
+    CHECK(mhttp.reqs_seen == 2);
+    CHECK(strstr(mhttp.last_url, "search_query=cat:eess.SP&sortBy") != NULL);
+    stop_list(app, w, &hc);
+}
+
+/** @brief The newest events of the default summary feed. */
+static void test_quakes(const char *preview_dir)
+{
+    const tiku_app_descriptor_t *app = &widget_quakes_app;
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    wfl_t *w;
+    char caption[72];
+    int t;
+
+    w = start_list(app, &hc, &svcs, &t);
+    CHECK(mhttp.reqs_seen == 1 && w->count == 6u);
+    CHECK(mhttp.off < mhttp.len && !mhttp.active);
+    CHECK(strstr(mhttp.last_url, "/summary/4.5_day.atom") != NULL);
+    CHECK(strcmp(w->rows[5].entry.title, "M 5.0 - Central Demo Range") == 0);
+    w->spec->caption(w, caption, sizeof caption);
+    CHECK(strcmp(caption, "Magnitude 4.5+, Past Day") == 0);
+    save_previews(&hc, preview_dir, "quakes");
+    stop_list(app, w, &hc);
+}
+
+/** @brief The newest episodes of the feed named in the settings. */
+static void test_podcast(const char *preview_dir)
+{
+    const tiku_app_descriptor_t *app = &widget_podcast_app;
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    wfl_t *w;
+    char caption[72];
+    int t;
+
+    write_store("/data/ts/podcast", "url=https://podcast.example/feed.rss\n");
+    w = start_list(app, &hc, &svcs, &t);
+    CHECK(mhttp.reqs_seen == 1 && w->count == 5u);
+    CHECK(mhttp.off < mhttp.len && !mhttp.active);
+    CHECK(strcmp(w->rows[4].entry.title, "Fifth episode") == 0);
+    w->spec->caption(w, caption, sizeof caption);
+    CHECK(strcmp(caption, "The Daily Sample") == 0);
+    CHECK(strcmp(w->rows[0].entry.extra, "1670") == 0);
+    save_previews(&hc, preview_dir, "podcast");
+
+    /* An address that is not an http URL falls back to the default feed,
+     * which this suite does not serve: the rows of the earlier feed are
+     * dropped and the refresh fails. */
+    write_store("/data/ts/podcast", "url=ftp://podcast.example/feed.rss\n");
+    run_ticks(app, w, &t, 10);
+    CHECK(mhttp.reqs_seen == 1 && w->core.sched.failed);
+    CHECK(w->count == 0u && w->rows[0].state == WFL_ROW_WAITING);
+    stop_list(app, w, &hc);
+}
+
+/*---------------------------------------------------------------------------*/
 /* TEST CASES                                                                */
 /*---------------------------------------------------------------------------*/
 
@@ -553,7 +1514,16 @@ int main(int argc, char **argv)
     test_generic_widget(&widget_smarthome_app,  "smarthome",  0, preview_dir);
     test_generic_widget(&widget_media_app,      "media",      0, preview_dir);
     test_generic_widget(&widget_telemetry_app,  "telemetry",  0, preview_dir);
+    test_net_helpers();
+    test_feed_reader();
+    test_rates(preview_dir);
+    test_airq(preview_dir);
+    test_releases(preview_dir);
+    test_status(preview_dir);
+    test_papers(preview_dir);
+    test_quakes(preview_dir);
+    test_podcast(preview_dir);
 
-    printf("loadable_widgets (12 packages): %d checks, %d failed\n", checks, fails);
+    printf("loadable_widgets (19 packages): %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

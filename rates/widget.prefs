@@ -1,0 +1,9 @@
+title=Rates
+icon=tool_monitor
+desc=Currency prices from ECB reference rates
+file=/data/ts/rates
+group=Currencies
+key=pairs
+label=Codes:
+default=SGD USD EUR JPY GBP CNY AUD
+hint=Base currency first, then up to six to price in it

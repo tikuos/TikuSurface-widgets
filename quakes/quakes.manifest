@@ -1,0 +1,7 @@
+version=1
+id=org.tikuos.widget.quakes
+name=Quakes
+module=quakes.so
+heap_bytes=262144
+category=widgets
+icon=app_sensors

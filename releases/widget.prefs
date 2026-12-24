@@ -1,0 +1,9 @@
+title=Releases
+icon=tool_inspector
+desc=Latest release of GitHub repositories
+file=/data/ts/releases
+group=Repositories
+key=repos
+label=Repos:
+default=espressif/esp-idf zephyrproject-rtos/zephyr micropython/micropython raspberrypi/pico-sdk
+hint=Up to six owner/name tokens separated by spaces

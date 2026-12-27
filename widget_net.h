@@ -8,8 +8,8 @@
  * widget_net.h - Fetch, schedule and layout helpers for network widgets
  *
  * Runs one streamed HTTP request for a widget, spaces its attempts, reads
- * numbers, JSON values and timestamps from the reply and draws the card that
- * the network widgets share.
+ * numbers, JSON values, timestamps and places from the reply and draws the
+ * card that the network widgets share.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -684,6 +684,68 @@ static inline int wnet_url_escape(char *dst, size_t cap, const char *src)
         }
     }
     dst[n] = '\0';
+    return 1;
+}
+
+/*---------------------------------------------------------------------------*/
+/* PLACES                                                                    */
+/*---------------------------------------------------------------------------*/
+
+/**
+ * @brief Take coordinates written as "latitude,longitude". Return zero if
+ *        the place is not written that way.
+ */
+static inline int wnet_place_coords(const char *place, float *lat, float *lon)
+{
+    const char *p = place;
+
+    if (!wnet_parse_float(p, lat, &p)) return 0;
+    while (*p == ' ') p++;
+    if (*p++ != ',') return 0;
+    while (*p == ' ') p++;
+    if (!wnet_parse_float(p, lon, &p)) return 0;
+    while (*p == ' ') p++;
+    return *p == '\0' && *lat >= -90.0f && *lat <= 90.0f &&
+           *lon >= -180.0f && *lon <= 180.0f;
+}
+
+/**
+ * @brief Write the address of the Open-Meteo search for a place by name.
+ *        Return zero if it does not fit.
+ */
+static inline int wnet_place_url(char *url, size_t cap, const char *place)
+{
+    int n = snprintf(url, cap,
+                     "https://geocoding-api.open-meteo.com/v1/search"
+                     "?count=1&language=en&format=json&name=");
+
+    return n > 0 && (size_t)n < cap && wnet_url_escape(url, cap, place);
+}
+
+/**
+ * @brief Take the coordinates and the name, with its country code, of the
+ *        first search result. Return zero if there is none. @p place names
+ *        a result that carries no name.
+ */
+static inline int wnet_place_result(const char *body, const char *place,
+                                    float *lat, float *lon, char *name,
+                                    size_t cap)
+{
+    const char *res = wnet_json_find(body, "results");
+    char found[32], cc[8];
+
+    if (!res || !wnet_json_float(res, "latitude", lat) ||
+        !wnet_json_float(res, "longitude", lon)) {
+        return 0;
+    }
+    if (!wnet_json_str(res, "name", found, sizeof found)) {
+        wsdk_copy(found, sizeof found, place);
+    }
+    if (wnet_json_str(res, "country_code", cc, sizeof cc) && cc[0] != '\0') {
+        snprintf(name, cap, "%s, %s", found, cc);
+    } else {
+        snprintf(name, cap, "%s", found);
+    }
     return 1;
 }
 

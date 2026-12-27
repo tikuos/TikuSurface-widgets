@@ -151,24 +151,6 @@ static void airq_save(airq_app_t *st)
 }
 
 /**
- * @brief Take coordinates written as "latitude,longitude". Return zero if
- *        the place is not written that way.
- */
-static int airq_place_coords(const char *place, float *lat, float *lon)
-{
-    const char *p = place;
-
-    if (!wnet_parse_float(p, lat, &p)) return 0;
-    while (*p == ' ') p++;
-    if (*p++ != ',') return 0;
-    while (*p == ' ') p++;
-    if (!wnet_parse_float(p, lon, &p)) return 0;
-    while (*p == ' ') p++;
-    return *p == '\0' && *lat >= -90.0f && *lat <= 90.0f &&
-           *lon >= -180.0f && *lon <= 180.0f;
-}
-
-/**
  * @brief Read the place, with the saved coordinates and readings if they
  *        belong to it. Return 1 if the place changed.
  */
@@ -189,7 +171,7 @@ static int airq_load(airq_app_t *st)
     st->have_rain = 0u;
     st->not_found = 0u;
     st->name[0] = '\0';
-    if (airq_place_coords(st->place, &st->lat, &st->lon)) {
+    if (wnet_place_coords(st->place, &st->lat, &st->lon)) {
         st->have_geo = 1u;
         snprintf(st->geo_for, sizeof st->geo_for, "%s", st->place);
         wsdk_copy(st->name, sizeof st->name, st->place);
@@ -238,10 +220,7 @@ static int airq_start_step(airq_app_t *st, airq_step_t step)
     wnet_fmt_fixed(st->lat, 4, lat, sizeof lat);
     wnet_fmt_fixed(st->lon, 4, lon, sizeof lon);
     if (step == AIRQ_STEP_GEO) {
-        snprintf(url, sizeof url,
-                 "https://geocoding-api.open-meteo.com/v1/search"
-                 "?count=1&language=en&format=json&name=");
-        if (!wnet_url_escape(url, sizeof url, st->place)) return 0;
+        if (!wnet_place_url(url, sizeof url, st->place)) return 0;
     } else if (step == AIRQ_STEP_AIR) {
         snprintf(url, sizeof url,
                  "https://air-quality-api.open-meteo.com/v1/air-quality"
@@ -259,20 +238,9 @@ static int airq_start_step(airq_app_t *st, airq_step_t step)
 /** @brief Take the first geocoding result. Return zero if there is none. */
 static int airq_apply_geo(airq_app_t *st)
 {
-    const char *res = wnet_json_find(st->body, "results");
-    char name[32], cc[8];
-
-    if (!res || !wnet_json_float(res, "latitude", &st->lat) ||
-        !wnet_json_float(res, "longitude", &st->lon)) {
+    if (!wnet_place_result(st->body, st->place, &st->lat, &st->lon, st->name,
+                           sizeof st->name)) {
         return 0;
-    }
-    if (!wnet_json_str(res, "name", name, sizeof name)) {
-        wsdk_copy(name, sizeof name, st->place);
-    }
-    if (wnet_json_str(res, "country_code", cc, sizeof cc) && cc[0] != '\0') {
-        snprintf(st->name, sizeof st->name, "%s, %s", name, cc);
-    } else {
-        snprintf(st->name, sizeof st->name, "%s", name);
     }
     snprintf(st->geo_for, sizeof st->geo_for, "%s", st->place);
     st->have_geo = 1u;

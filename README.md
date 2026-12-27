@@ -31,6 +31,7 @@ python3 package_widgets.py --sdk "$SDK" --firmware "$FIRMWARE" --output-dir buil
 | [airq](airq/) | Air & UV |
 | [counter](counter/) | Counter |
 | [dengue](dengue/) | Dengue |
+| [flights](flights/) | Flights |
 | [media](media/) | Media |
 | [papers](papers/) | Papers |
 | [podcast](podcast/) | Podcast |
@@ -50,12 +51,13 @@ python3 package_widgets.py --sdk "$SDK" --firmware "$FIRMWARE" --output-dir buil
 
 ## Network widgets
 
-Seven widgets read public services over HTTPS. Each keeps one setting in
+Eight widgets read public services over HTTPS. Each keeps one setting in
 its file under `/data/ts/`, which Settings edits.
 
 | Widget | Setting | Service |
 | --- | --- | --- |
 | Air & UV | `place`: a name, or `latitude,longitude` in degrees | Open-Meteo geocoding, air quality and forecast |
+| Flights | `place`: as for Air & UV, then optionally `;` and a source | Open-Meteo geocoding, and adsb.lol, adsb.fi or a receiver |
 | Papers | `cats`: up to four arXiv categories | arXiv query interface |
 | Podcast | `url`: the address of an RSS feed | that feed |
 | Quakes | `feed`: the name of a summary feed, such as `4.5_day` | US Geological Survey earthquake feeds |
@@ -66,7 +68,7 @@ its file under `/data/ts/`, which Settings edits.
 [widget_net.h](widget_net.h) runs a widget's request and sets the time of
 its next attempt. The firmware runs one widget request at a time, and a
 request started later replaces the one in progress. A widget whose request
-was replaced starts it again after 4 to 22 schedule units of 1.05 s, a wait
+was replaced starts it again after 4 to 25 schedule units of 1.05 s, a wait
 that differs per widget and doubles with each repeat up to four times.
 [widget_feed.h](widget_feed.h) reads the leading entries of an Atom or RSS
 feed as its bytes arrive, and the widget ends the request once it has its
@@ -76,6 +78,28 @@ addresses and draws a row. Releases takes an entry where its release notes
 start, so the notes are not downloaded. Status passes over maintenance that
 is announced and has not started. The firmware asks each service for an
 uncompressed reply and gives a request 20 s.
+
+### Flights
+
+Flights draws the airborne aircraft within 10, 25, 50 or 100 nautical miles
+of a place, with north up. Marks point along the reported track and move
+between refreshes at the reported speed, for at most 300 s. A mark's colour
+gives the altitude; the squawk codes 7500, 7600 and 7700 are red. The lines
+under the scope describe the aircraft that was tapped, or the nearest one.
+
+| `place` | Source | Refresh |
+| --- | --- | --- |
+| `Singapore` or `Singapore; adsb.lol` | [adsb.lol](https://www.adsb.lol/), data under the ODbL 1.0 | 189 s |
+| `Singapore; adsb.fi` | [adsb.fi](https://adsb.fi/), for personal, non-commercial use | 31 s |
+| `Singapore; http://192.0.2.10/data/aircraft.json` | a readsb or dump1090-fa receiver at that address | 10 s |
+
+adsb.lol accepts 500 requests a day from one address without a key; the
+widget makes 457 a day, one more for each press of Sync and for each change
+to a range that is not loaded. After a refusal with status 429 it waits
+16 minutes. The request carries the place rounded to 0.01 degree and the
+range with a margin for the aircraft that arrive before the next refresh.
+[flights.h](flights/flights.h) reads the reply as it arrives and keeps the
+160 nearest aircraft.
 
 ## Add a widget
 

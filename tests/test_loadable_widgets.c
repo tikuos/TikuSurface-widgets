@@ -19,6 +19,7 @@
 
 #include "tiku_app.h"
 #include "tiku_app_http.h"
+#include "flights/flights.h"
 #include "widget_feedlist.h"
 #include "tiku_font.h"
 #include "tiku_gfx.h"
@@ -98,6 +99,7 @@ extern const tiku_app_descriptor_t widget_status_app;
 extern const tiku_app_descriptor_t widget_papers_app;
 extern const tiku_app_descriptor_t widget_quakes_app;
 extern const tiku_app_descriptor_t widget_podcast_app;
+extern const tiku_app_descriptor_t widget_flights_app;
 
 static int checks;
 static int fails;
@@ -513,6 +515,49 @@ static const char mock_podcast[] =
     "<guid>urn:sample:-4</guid>\n</item>\n"
     "</channel>\n</rss>\n";
 
+/*
+ * Aircraft around latitude 10, longitude 20. At that latitude 0.1 degree is
+ * 6 nautical miles north and 5.91 east. The last five are left out: one on
+ * the ground, one without a position, one with an old position only, one
+ * outside the range of latitudes and one without an address.
+ */
+static const char mock_aircraft[] =
+    "{\"ac\":[\n"
+    "{\"hex\":\"aa0001\",\"type\":\"adsb_icao\",\"flight\":\"TEST01  \","
+    "\"r\":\"X-ABCD\",\"t\":\"B38M\",\"alt_baro\":19450,\"alt_geom\":19900,"
+    "\"gs\":360.0,\"track\":90.00,\"baro_rate\":2304,\"squawk\":\"6007\","
+    "\"nav_modes\":[\"autopilot\",\"lnav\"],\"lat\":10.200000,"
+    "\"lon\":20.000000,\"seen_pos\":0.0,\"mlat\":[\"lat\",\"lon\"],"
+    "\"tisb\":[],\"seen\":0.1,\"dst\":12.0,\"dir\":0.0},\n"
+    "{\"hex\":\"aa0002\",\"flight\":\"TEST02  \",\"t\":\"A320\","
+    "\"alt_baro\":3300,\"gs\":0.0,\"track\":180.0,\"baro_rate\":-900,"
+    "\"squawk\":\"7700\",\"lat\":9.900000,\"lon\":20.100000,"
+    "\"seen_pos\":2.5},\n"
+    "{\"hex\":\"~aa0003\",\"r\":\"X-EFGH\",\"alt_baro\":36000,"
+    "\"lat\":10.0,\"lon\":19.5,\"baro_rate\":64},\n"
+    "{\"hex\":\"aa0004\",\"flight\":\"TEST\\\"04\",\"alt_baro\":11000,"
+    "\"gs\":120,\"track\":0,\"lat\":9.0,\"lon\":20.0},\n"
+    "{\"hex\":\"aa0005\",\"alt_baro\":\"ground\",\"lat\":10.0,\"lon\":20.0},\n"
+    "{\"hex\":\"aa0006\",\"alt_baro\":5000,\"mlat\":[]},\n"
+    "{\"hex\":\"aa0007\",\"alt_baro\":5000,"
+    "\"lastPosition\":{\"lat\":10.0,\"lon\":20.0,\"seen_pos\":70.0}},\n"
+    "{\"hex\":\"aa0008\",\"lat\":95.0,\"lon\":20.0},\n"
+    "{\"lat\":10.0,\"lon\":20.0}\n"
+    "]\n,\"msg\":\"No error\",\"now\":1798363233000,\"total\":9}\n";
+
+/* The aircraft.json of a receiver, whose list follows other members. */
+static const char mock_receiver[] =
+    "{ \"now\" : 1798363233.1,\n  \"messages\" : 1234,\n"
+    "  \"other\" : {\"ac\":[{\"hex\":\"bb0009\",\"lat\":10.0,\"lon\":20.0}]},\n"
+    "  \"aircraft\" : [\n"
+    "    {\"hex\":\"bb0001\",\"flight\":\"LOCAL1  \",\"alt_baro\":2500,"
+    "\"lat\":10.05,\"lon\":20.05}\n  ]\n}\n";
+
+/* Aircraft TEST01 ten nautical miles further north, and no other. */
+static const char mock_aircraft_later[] =
+    "{\"ac\":[{\"hex\":\"aa0001\",\"flight\":\"TEST01  \","
+    "\"alt_baro\":21000,\"lat\":10.366667,\"lon\":20.0}],\"total\":1}";
+
 typedef struct {
     uint32_t    id;
     const char *body;
@@ -525,6 +570,7 @@ typedef struct {
     int         lose_at;     /**< Count of the one request to replace, or zero */
     int         status;      /**< Status code reported, 200 when zero */
     int         ecb_day2;    /**< Serve the second day's reference file */
+    const char *aircraft;    /**< Aircraft reply served, or NULL for the first */
     char        last_url[320];
 } mock_http_t;
 
@@ -555,6 +601,11 @@ static uint32_t mock_http_begin(const char *url, int stream)
     else if (strstr(url, "export.arxiv.org")) payload = mock_arxiv;
     else if (strstr(url, "earthquake.usgs.gov")) payload = mock_quakes;
     else if (strstr(url, "podcast.example")) payload = mock_podcast;
+    else if (strstr(url, "api.adsb.lol/v2/point/") ||
+             strstr(url, "opendata.adsb.fi/api/v3/")) {
+        payload = mhttp.aircraft ? mhttp.aircraft : mock_aircraft;
+    }
+    else if (strstr(url, "/aircraft.json")) payload = mock_receiver;
     else return 0u;
     snprintf(mhttp.last_url, sizeof mhttp.last_url, "%s", url);
 
@@ -1476,6 +1527,513 @@ static void test_podcast(const char *preview_dir)
     stop_list(app, w, &hc);
 }
 
+/** @brief Read an aircraft reply in pieces of @p step bytes. */
+static void read_aircraft(fl_reader_t *r, fl_table_t *t, const char *text,
+                          size_t len, size_t step)
+{
+    fl_reader_init(r, t, 10.0f, 20.0f);
+    for (size_t off = 0u; off < len; off += step) {
+        size_t n = len - off < step ? len - off : step;
+        if (!fl_reader_feed(r, (const uint8_t *)text + off, n)) return;
+    }
+}
+
+/** @brief Return whether two numbers differ by at most @p slack. */
+static int near_to(float a, float b, float slack)
+{
+    return a - b <= slack && b - a <= slack;
+}
+
+/** @brief Read whole, divided, cut and malformed aircraft lists. */
+static void test_flights_reader(void)
+{
+    static const size_t steps[] = { 1u, 2u, 7u, 47u, 512u, sizeof mock_aircraft };
+    static fl_table_t t, first;
+    static char deep[1024];
+    fl_reader_t r;
+
+    for (size_t i = 0u; i < sizeof steps / sizeof steps[0]; i++) {
+        memset(&t, 0, sizeof t);
+        read_aircraft(&r, &t, mock_aircraft, strlen(mock_aircraft), steps[i]);
+        CHECK(fl_reader_whole(&r) && t.count == 4u && !t.more);
+        if (i == 0u) first = t;
+        CHECK(memcmp(&t, &first, sizeof t) == 0);
+    }
+    CHECK(strcmp(t.row[0].hex, "aa0001") == 0);
+    CHECK(strcmp(t.row[0].flight, "TEST01") == 0);
+    CHECK(strcmp(t.row[0].reg, "X-ABCD") == 0);
+    CHECK(strcmp(t.row[0].type, "B38M") == 0);
+    CHECK(strcmp(t.row[0].squawk, "6007") == 0);
+    CHECK(near_to(t.row[0].alt_ft, 19450.0f, 0.1f));
+    CHECK(near_to(t.row[0].climb, 2304.0f, 0.1f));
+    CHECK(t.row[0].has == (FL_HAS_LAT | FL_HAS_LON | FL_HAS_ALT | FL_HAS_SPEED |
+                           FL_HAS_TRACK | FL_HAS_CLIMB));
+    CHECK(near_to(t.row[0].north, 12.0f, 0.01f));
+    CHECK(near_to(t.row[0].east, 0.0f, 0.01f));
+    CHECK(near_to(t.row[1].north, -6.0f, 0.01f));
+    CHECK(near_to(t.row[1].east, 5.909f, 0.01f));
+    CHECK(near_to(t.row[1].age_s, 2.5f, 0.01f));
+    CHECK(strcmp(t.row[2].hex, "~aa0003") == 0 && t.row[2].flight[0] == '\0');
+    CHECK(!(t.row[2].has & (FL_HAS_SPEED | FL_HAS_TRACK)));
+    CHECK(strcmp(t.row[3].flight, "TEST\"04") == 0);
+
+    /* The list of a receiver has another name; one deeper down is skipped. */
+    read_aircraft(&r, &t, mock_receiver, strlen(mock_receiver), 5u);
+    CHECK(fl_reader_whole(&r) && t.count == 1u);
+    CHECK(strcmp(t.row[0].hex, "bb0001") == 0);
+
+    /* A list cut at any byte before its end is not whole. */
+    {
+        const char *end = strstr(mock_aircraft, "]\n,\"msg\"");
+        size_t cut = (size_t)(end - mock_aircraft);
+        int whole = 0;
+        for (size_t n = 0u; n <= cut; n++) {
+            read_aircraft(&r, &t, mock_aircraft, n, 64u);
+            whole += fl_reader_whole(&r);
+        }
+        CHECK(whole == 0);
+        read_aircraft(&r, &t, mock_aircraft, cut + 1u, 64u);
+        CHECK(fl_reader_whole(&r));
+    }
+
+    /* An empty list is whole; text without a list is not. */
+    read_aircraft(&r, &t, "{\"ac\":[]}", 9u, 9u);
+    CHECK(fl_reader_whole(&r) && t.count == 0u);
+    read_aircraft(&r, &t, "<html>[no] list</html>", 22u, 22u);
+    CHECK(!fl_reader_whole(&r));
+    read_aircraft(&r, &t, "]", 1u, 1u);
+    CHECK(r.bad && !fl_reader_whole(&r));
+    memset(deep, '[', sizeof deep);
+    read_aircraft(&r, &t, deep, sizeof deep, 100u);
+    CHECK(r.bad && !fl_reader_whole(&r));
+
+    /* Numbers out of range leave their fields unset, long text is cut and
+     * bytes outside printable ASCII become question marks. */
+    {
+        static const char odd[] =
+            "{\"ac\":[{\"hex\":\"cc0001\",\"flight\":\"\x01\xc3\xa9"
+            "LONGCALLSIGN\",\"lat\":10,\"lon\":20,\"alt_baro\":1e39,"
+            "\"gs\":-5,\"track\":720,\"baro_rate\":null,\"seen_pos\":-1,"
+            "\"a_key_longer_than_the_buffer\":1,"
+            "\"squawk\":\"123456789012345678901234567890\"}]}";
+        read_aircraft(&r, &t, odd, sizeof odd - 1u, 3u);
+        CHECK(fl_reader_whole(&r) && t.count == 1u);
+        CHECK(t.row[0].has == (FL_HAS_LAT | FL_HAS_LON));
+        CHECK(strcmp(t.row[0].flight, "???LONGC") == 0);
+        CHECK(strcmp(t.row[0].squawk, "1234") == 0);
+        CHECK(near_to(t.row[0].age_s, 0.0f, 0.0f));
+    }
+
+    /* A key longer than the reader is read past. */
+    {
+        static char text[4096];
+        int n = snprintf(text, sizeof text, "{\"ac\":[{\"hex\":\"cc0002\",\"");
+        memset(text + n, 'k', 3000u);
+        snprintf(text + n + 3000, sizeof text - (size_t)n - 3000u,
+                 "\":1,\"lat\":10,\"lon\":20}]}");
+        read_aircraft(&r, &t, text, strlen(text), 100u);
+        CHECK(fl_reader_whole(&r) && t.count == 1u);
+    }
+
+    /* A full table keeps the nearest aircraft whatever their order. */
+    {
+        static fl_table_t full;
+        fl_air_t a;
+        float sum = 0.0f;
+        memset(&a, 0, sizeof a);
+        memset(&full, 0, sizeof full);
+        for (unsigned i = 0u; i < 2u * FL_ROWS; i++) {
+            a.north = (float)((i * 37u) % (2u * FL_ROWS) + 1u);
+            fl_table_add(&full, &a);
+            CHECK(full.more == (i >= FL_ROWS));
+        }
+        for (unsigned i = 0u; i < FL_ROWS; i++) {
+            CHECK(full.row[i].north <= (float)FL_ROWS);
+            sum += full.row[i].north;
+        }
+        CHECK(near_to(sum, 0.5f * (float)FL_ROWS * (float)(FL_ROWS + 1u), 0.5f));
+        CHECK(fl_table_short(&full, FL_ROWS));
+        CHECK(!fl_table_short(&full, FL_ROWS - 1u));
+        full.more = 0u;
+        CHECK(!fl_table_short(&full, FL_ROWS));
+    }
+}
+
+/** @brief Distances, compass points, projection and movement. */
+static void test_flights_geometry(void)
+{
+    static const char *const points[16] = {
+        "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+        "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"
+    };
+    char place[48], url[128];
+    float east, north;
+    fl_air_t a;
+
+    for (int deg = 0; deg < 360; deg++) {
+        float turn = (float)deg * WSDK_PI / 180.0f;
+        float e = 73.0f * sinf(turn), n = 73.0f * cosf(turn);
+        CHECK(near_to(fl_length(e, n), 73.0f, 0.0073f));
+        CHECK(strcmp(fl_compass(e, n),
+                     points[(int)(((float)deg + 11.25f) / 22.5f) & 15]) == 0);
+    }
+    CHECK(fl_length(0.0f, 0.0f) == 0.0f);
+
+    /* One degree of longitude is half as long at 60 degrees north, and the
+     * shorter way crosses the 180th meridian. */
+    memset(&a, 0, sizeof a);
+    a.lat = 60.0f;
+    a.lon = -179.5f;
+    fl_project(&a, 60.0f, 179.5f);
+    CHECK(near_to(a.east, 30.0f, 0.01f) && near_to(a.north, 0.0f, 0.01f));
+    a.lon = 179.5f;
+    fl_project(&a, 60.0f, -179.5f);
+    CHECK(near_to(a.east, -30.0f, 0.01f));
+
+    /* 360 knots for 10 s is one mile, along the track; the age counts. */
+    a.east = 1.0f;
+    a.north = 2.0f;
+    a.speed_kt = 360.0f;
+    a.track = 90.0f;
+    a.has = FL_HAS_SPEED | FL_HAS_TRACK;
+    fl_where(&a, 10.0f, &east, &north);
+    CHECK(near_to(east, 2.0f, 0.001f) && near_to(north, 2.0f, 0.001f));
+    a.age_s = 10.0f;
+    fl_where(&a, 10.0f, &east, &north);
+    CHECK(near_to(east, 3.0f, 0.001f));
+    fl_where(&a, 9000.0f, &east, &north);
+    CHECK(near_to(east, 1.0f + FL_COAST_S / 10.0f, 0.01f));
+    a.has = FL_HAS_SPEED;
+    fl_where(&a, 10.0f, &east, &north);
+    CHECK(near_to(east, 1.0f, 0.0f) && near_to(north, 2.0f, 0.0f));
+
+    CHECK(fl_split_setting(" Harbour Town ", place, sizeof place, url,
+                           sizeof url) == FL_SRC_LOL);
+    CHECK(strcmp(place, "Harbour Town") == 0);
+    CHECK(fl_split_setting("1,2 ;", place, sizeof place, url, sizeof url) ==
+          FL_SRC_LOL);
+    CHECK(strcmp(place, "1,2") == 0);
+    CHECK(fl_split_setting("1,2; adsb.lol", place, sizeof place, url,
+                           sizeof url) == FL_SRC_LOL);
+    CHECK(fl_split_setting("1,2;adsb.fi ", place, sizeof place, url,
+                           sizeof url) == FL_SRC_FI);
+    CHECK(fl_split_setting("1,2; http://h/aircraft.json", place, sizeof place,
+                           url, sizeof url) == FL_SRC_URL);
+    CHECK(strcmp(url, "http://h/aircraft.json") == 0);
+    CHECK(fl_split_setting("1,2; ftp://h", place, sizeof place, url,
+                           sizeof url) == FL_SRC_BAD);
+}
+
+/** @brief Start the widget with a setting and run its first refresh. */
+static fl_app_t *start_flights(const char *store, w_host_t *hc,
+                               tiku_app_services_t *svcs, int *t)
+{
+    void *state = NULL;
+
+    memset(&mhttp, 0, sizeof mhttp);
+    write_store("/data/ts/flights", store);
+    init_host(hc, svcs);
+    CHECK(widget_flights_app.start(&state, svcs) == 0);
+    CHECK(state != NULL);
+    *t = 0;
+    run_ticks(&widget_flights_app, state, t, 200);
+    return state;
+}
+
+/** @brief Tap the scope at a position given in nautical miles. */
+static void tap_scope(fl_app_t *w, float east, float north)
+{
+    static const float nm[FL_RANGES] = { 10.0f, 25.0f, 50.0f, 100.0f };
+    float scale = 104.0f / nm[w->range];
+
+    send_click(&widget_flights_app, w, 148 + (int)(east * scale),
+               178 - (int)(north * scale));
+}
+
+/** @brief Tap one of the four ranges. */
+static void tap_range(fl_app_t *w, int index)
+{
+    send_click(&widget_flights_app, w, 18 + 65 * index + 32, 178 + 104 + 7 + 12);
+}
+
+/** @brief Return the ticks of 200 ms from tick @p t to the next attempt. */
+static int ticks_to_due(const fl_app_t *w, int t)
+{
+    return (int)(((int64_t)w->core.sched.due << 20) / 200000LL) + 1 - t;
+}
+
+/** @brief Refresh, movement, taps, ranges and refusals of the service. */
+static void test_flights(const char *preview_dir)
+{
+    const tiku_app_descriptor_t *app = &widget_flights_app;
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    fl_app_t *w;
+    char store[512];
+    int t, redraws;
+
+    w = start_flights("place=10.004,20.004\n", &hc, &svcs, &t);
+    CHECK(hc.surf.w == 296 && hc.place_hint == TIKU_APP_PLACE_NOTE);
+    CHECK(mhttp.reqs_seen == 1 && w->have_air);
+    CHECK(strcmp(mhttp.last_url,
+                 "https://api.adsb.lol/v2/point/10.00/20.00/76") == 0);
+    CHECK(w->table[w->live].count == 4u);
+    save_previews(&hc, preview_dir, "flights");
+
+    /* TEST01 flies east at one mile in 10 s, so the window is drawn again
+     * between refreshes, and a position moves with the time. */
+    redraws = hc.redraws;
+    run_ticks(app, w, &t, 200);
+    CHECK(mhttp.reqs_seen == 1 && hc.redraws > redraws + 10);
+    {
+        float since = (float)(w->now_us - w->loaded_us) * 1e-6f, east, north;
+        fl_where(&w->table[w->live].row[0], since, &east, &north);
+        CHECK(east > 5.0f && near_to(east, since / 10.0f, 0.3f));
+        /* A tap where the aircraft is now chooses it, one where the reply
+         * placed it does not, and one on the empty disc clears the choice. */
+        tap_scope(w, east, north);
+        CHECK(strcmp(w->chosen, "aa0001") == 0);
+        tap_scope(w, -20.0f, 30.0f);
+        CHECK(w->chosen[0] == '\0');
+    }
+    tap_scope(w, 5.9f, -6.0f);
+    CHECK(strcmp(w->chosen, "aa0002") == 0);
+    save_previews(&hc, preview_dir, "flights_chosen");
+
+    /* The refresh is due 180 units after the last, and not before. A choice
+     * that the new list lacks is dropped. */
+    mhttp.aircraft = mock_aircraft_later;
+    CHECK(w->core.sched.due - WNET_UNITS(w->loaded_us) == 180u);
+    run_ticks(app, w, &t, ticks_to_due(w, t) - 2);
+    CHECK(mhttp.reqs_seen == 1);
+    run_ticks(app, w, &t, 10);
+    CHECK(mhttp.reqs_seen == 2 && w->table[w->live].count == 1u);
+    CHECK(w->chosen[0] == '\0');
+
+    /* A smaller range is a part of the loaded one. A larger range is
+     * requested at once, and the range is saved. */
+    tap_range(w, 1);
+    run_ticks(app, w, &t, 60);
+    CHECK(w->range == 1u && mhttp.reqs_seen == 2);
+    read_store("/data/ts/flights", store, sizeof store);
+    CHECK(strstr(store, "place=10.004,20.004\nrange=25\n") != NULL);
+    tap_range(w, 3);
+    run_ticks(app, w, &t, 60);
+    CHECK(w->range == 3u && mhttp.reqs_seen == 3);
+    CHECK(strstr(mhttp.last_url, "/10.00/20.00/126") != NULL);
+
+    /* A larger range tapped while a request is open is requested next. */
+    tap_range(w, 0);
+    click_sync(app, w, &hc);
+    run_ticks(app, w, &t, 12);
+    CHECK(w->core.fetch.id == 0u && mhttp.reqs_seen == 4);
+    run_ticks(app, w, &t, 12);
+    mhttp.aircraft = mock_aircraft;
+    click_sync(app, w, &hc);
+    app->tick(w, (int64_t)++t * 200000LL);
+    CHECK(w->core.fetch.id != 0u && mhttp.reqs_seen == 5);
+    CHECK(strstr(mhttp.last_url, "/10.00/20.00/36") != NULL);
+    tap_range(w, 2);
+    run_ticks(app, w, &t, 60);
+    CHECK(mhttp.reqs_seen == 6 && w->loaded_nm == 76);
+
+    /* A reply that is cut short leaves the table as it was. */
+    mhttp.aircraft = "{\"ac\":[{\"hex\":\"aa0001\",\"lat\":10,\"lon\":20}";
+    click_sync(app, w, &hc);
+    run_ticks(app, w, &t, 20);
+    CHECK(mhttp.reqs_seen == 7 && w->core.sched.failed);
+    CHECK(w->table[w->live].count == 4u);
+
+    /* Status 429 is answered with a wait of 900 units. */
+    mhttp.aircraft = NULL;
+    mhttp.status = 429;
+    click_sync(app, w, &hc);
+    run_ticks(app, w, &t, 20);
+    CHECK(mhttp.reqs_seen == 8 && w->limited && w->table[w->live].count == 4u);
+    mhttp.status = 0;
+    CHECK(near_to((float)ticks_to_due(w, t), 4719.0f, 25.0f));
+    tap_range(w, 3);
+    run_ticks(app, w, &t, 20);
+    CHECK(w->range == 3u && mhttp.reqs_seen == 8);
+    tap_range(w, 2);
+    run_ticks(app, w, &t, ticks_to_due(w, t) - 102);
+    CHECK(mhttp.reqs_seen == 8);
+
+    /* By then the positions have stopped and the window is not redrawn for
+     * them; the caption changes once a minute. */
+    redraws = hc.redraws;
+    run_ticks(app, w, &t, 100);
+    CHECK(mhttp.reqs_seen == 8 && hc.redraws <= redraws + 1);
+    save_previews(&hc, preview_dir, "flights_stale");
+    run_ticks(app, w, &t, 10);
+    CHECK(mhttp.reqs_seen == 9 && !w->limited);
+
+    /* A replaced request starts again after the slot's wait of 25 units. */
+    mhttp.lose = 1;
+    click_sync(app, w, &hc);
+    run_ticks(app, w, &t, 123);
+    CHECK(mhttp.reqs_seen == 10);
+    run_ticks(app, w, &t, 27);
+    CHECK(mhttp.reqs_seen == 11 && !w->core.sched.failed);
+
+    app->stop(w);
+    free(hc.px);
+}
+
+/** @brief Return whether two drawings agree within a rectangle. */
+static int same_pixels(const tiku_surface_t *a, const tiku_surface_t *b,
+                       tiku_rect_t r)
+{
+    for (int y = r.y; y < r.y + r.h; y++) {
+        if (memcmp(a->px + y * a->stride + r.x, b->px + y * b->stride + r.x,
+                   (size_t)r.w * sizeof *a->px) != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/**
+ * @brief Compare the drawing with an empty scope: a callsign stays off the
+ *        altitude legend, and a ring marks the aircraft that is described.
+ */
+static void test_flights_drawing(void)
+{
+    /* CROWDED is 60 pixels left of the centre and 82 below it, with the
+     * legend on its left and the second aircraft on its right. */
+    static const char corner[] =
+        "{\"ac\":[{\"hex\":\"dd0001\",\"flight\":\"CROWDED\","
+        "\"lat\":9.3433,\"lon\":19.5131},"
+        "{\"hex\":\"dd0002\",\"flight\":\"SECOND\","
+        "\"lat\":9.3433,\"lon\":19.6906}]}";
+    static const tiku_rect_t legend = { 10, 255, 62, 28 };
+    const tiku_app_descriptor_t *app = &widget_flights_app;
+    w_host_t hc, blank;
+    tiku_app_services_t svcs, blank_svcs;
+    fl_app_t *w, *none;
+    int t;
+
+    none = start_flights("place=10,20\n", &blank, &blank_svcs, &t);
+    mhttp.aircraft = "{\"ac\":[]}";
+    click_sync(app, none, &blank);
+    run_ticks(app, none, &t, 10);
+    CHECK(none->table[none->live].count == 0u);
+
+    w = start_flights("place=10,20\n", &hc, &svcs, &t);
+    mhttp.aircraft = corner;
+    click_sync(app, w, &hc);
+    run_ticks(app, w, &t, 10);
+    CHECK(w->table[w->live].count == 2u);
+    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 84, 256, 9, 9 }));
+    CHECK(same_pixels(&hc.surf, &blank.surf, legend));
+
+    /* SECOND is nearer, so the ring is around it until CROWDED is tapped.
+     * The top of a ring is nine pixels above its mark. */
+    CHECK(same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 88, 251, 1, 1 }));
+    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 110, 251, 1, 1 }));
+    send_click(app, w, 86, 262);
+    CHECK(strcmp(w->chosen, "dd0001") == 0);
+    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 88, 251, 1, 1 }));
+    CHECK(same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 110, 251, 1, 1 }));
+
+    app->stop(w);
+    app->stop(none);
+    free(hc.px);
+    free(blank.px);
+}
+
+/** @brief Named places, the other sources and settings that name none. */
+static void test_flights_sources(const char *preview_dir)
+{
+    const tiku_app_descriptor_t *app = &widget_flights_app;
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    fl_app_t *w;
+    char store[512];
+    int t;
+
+    /* The place is searched once and kept with its coordinates. */
+    w = start_flights("place=Harbour Town; adsb.fi\nrange=100\n", &hc, &svcs,
+                      &t);
+    CHECK(strcmp(mhttp.last_url, "https://opendata.adsb.fi/api/v3/lat/12.35/"
+                                 "lon/-45.68/dist/106") == 0);
+    CHECK(w->range == 3u && strcmp(w->name, "Harbour Town, ZZ") == 0);
+    read_store("/data/ts/flights", store, sizeof store);
+    CHECK(strcmp(store, "place=Harbour Town; adsb.fi\nrange=100\n"
+                        "geo_for=Harbour Town\nname=Harbour Town, ZZ\n"
+                        "lat=12.3456\nlon=-45.6789\n") == 0);
+    CHECK(mhttp.reqs_seen == 2);
+    run_ticks(app, w, &t, 160);
+    CHECK(mhttp.reqs_seen == 3);
+
+    /* Settings replaces the source and leaves the other lines. */
+    write_store("/data/ts/flights",
+                "place=Harbour Town\nrange=100\ngeo_for=Harbour Town\n"
+                "name=Harbour Town, ZZ\nlat=12.3456\nlon=-45.6789\n");
+    run_ticks(app, w, &t, 40);
+    CHECK(mhttp.reqs_seen == 4);
+    CHECK(strcmp(mhttp.last_url,
+                 "https://api.adsb.lol/v2/point/12.35/-45.68/126") == 0);
+
+    /* A source that is none of the three is not requested. */
+    write_store("/data/ts/flights", "place=Harbour Town; elsewhere\n");
+    run_ticks(app, w, &t, 1200);
+    CHECK(mhttp.reqs_seen == 4 && w->source == FL_SRC_BAD && !w->have_air);
+
+    /* Coordinates saved for another place are not used for this one. */
+    write_store("/data/ts/flights", "place=Harbour Town\ngeo_for=Elsewhere\n"
+                                    "name=Elsewhere\nlat=1\nlon=2\n");
+    run_ticks(app, w, &t, 40);
+    CHECK(mhttp.reqs_seen == 6);
+    CHECK(strstr(mhttp.last_url, "/v2/point/12.35/-45.68/") != NULL);
+    app->stop(w);
+    free(hc.px);
+
+    /* A receiver is read as it is addressed, every 10 units. Its list does
+     * not depend on the range, so a tap on a range requests nothing. */
+    w = start_flights("place=10,20; http://receiver.example/data/aircraft.json\n"
+                      "range=10\n", &hc, &svcs, &t);
+    CHECK(strcmp(mhttp.last_url,
+                 "http://receiver.example/data/aircraft.json") == 0);
+    CHECK(mhttp.reqs_seen >= 2 && w->table[w->live].count == 1u);
+    {
+        int seen = mhttp.reqs_seen;
+        while (mhttp.reqs_seen == seen && t < 1000) run_ticks(app, w, &t, 1);
+        run_ticks(app, w, &t, 5);
+        seen = mhttp.reqs_seen;
+        CHECK(ticks_to_due(w, t) > 25);
+        tap_range(w, 3);
+        run_ticks(app, w, &t, 20);
+        CHECK(w->range == 3u && mhttp.reqs_seen == seen);
+        run_ticks(app, w, &t, 510);
+        CHECK(mhttp.reqs_seen >= seen + 9 && mhttp.reqs_seen <= seen + 11);
+    }
+    app->stop(w);
+    free(hc.px);
+
+    /* No aircraft in the list, and a window closed during a request. */
+    memset(&mhttp, 0, sizeof mhttp);
+    write_store("/data/ts/flights", "place=10,20\n");
+    init_host(&hc, &svcs);
+    {
+        void *state = NULL;
+        CHECK(app->start(&state, &svcs) == 0);
+        w = state;
+    }
+    mhttp.aircraft = "{\"ac\":[],\"total\":0}";
+    t = 0;
+    run_ticks(app, w, &t, 100);
+    CHECK(w->have_air && w->table[w->live].count == 0u);
+    save_previews(&hc, preview_dir, "flights_empty");
+    click_sync(app, w, &hc);
+    mhttp.aircraft = NULL;
+    app->tick(w, (int64_t)++t * 200000LL);
+    app->tick(w, (int64_t)++t * 200000LL);
+    app->stop(w);
+    CHECK(!mhttp.active);
+    free(hc.px);
+}
+
 /*---------------------------------------------------------------------------*/
 /* TEST CASES                                                                */
 /*---------------------------------------------------------------------------*/
@@ -1523,7 +2081,12 @@ int main(int argc, char **argv)
     test_papers(preview_dir);
     test_quakes(preview_dir);
     test_podcast(preview_dir);
+    test_flights_reader();
+    test_flights_geometry();
+    test_flights(preview_dir);
+    test_flights_drawing();
+    test_flights_sources(preview_dir);
 
-    printf("loadable_widgets (19 packages): %d checks, %d failed\n", checks, fails);
+    printf("loadable_widgets (20 packages): %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

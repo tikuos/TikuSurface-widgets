@@ -1,0 +1,7 @@
+version=1
+id=org.tikuos.widget.flights
+name=Flights
+module=flights.so
+heap_bytes=262144
+category=widgets
+icon=app_sensors

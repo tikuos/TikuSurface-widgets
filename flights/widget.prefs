@@ -1,0 +1,9 @@
+title=Flights
+icon=app_sensors
+desc=Aircraft in the air around a place
+file=/data/ts/flights
+group=Place and Source
+key=place
+label=Place:
+default=Singapore
+hint=Place, or "place; adsb.fi", or "place; receiver address"

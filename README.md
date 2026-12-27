@@ -84,8 +84,10 @@ uncompressed reply and gives a request 20 s.
 Flights draws the airborne aircraft within 10, 25, 50 or 100 nautical miles
 of a place, with north up. Marks point along the reported track and move
 between refreshes at the reported speed, for at most 300 s. A mark's colour
-gives the altitude; the squawk codes 7500, 7600 and 7700 are red. The lines
-under the scope describe the aircraft that was tapped, or the nearest one.
+gives the altitude; the squawk codes 7500, 7600 and 7700 are red. The Mono
+theme has four greys for the altitude, darkest below 5,000 feet, and does
+not mark those codes. The lines under the scope describe the aircraft that
+was tapped, or the nearest one.
 
 | `place` | Source | Refresh |
 | --- | --- | --- |

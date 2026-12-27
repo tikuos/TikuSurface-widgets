@@ -399,6 +399,20 @@ static const tiku_rgb_t fl_band_rgb[] = {
     TIKU_RGB(0x25, 0x63, 0xeb), TIKU_RGB(0x93, 0x33, 0xea)
 };
 
+/**
+ * @brief Return the colour of an altitude band. A theme without colour has
+ *        four greys, of which the lowest band has the strongest.
+ */
+static tiku_rgb_t fl_band_colour(unsigned band)
+{
+    static const uint8_t fade[] = { 0u, 80u, 135u, 185u };
+
+    if (tiku_theme_achromatic()) {
+        return tiku_rgb_mix(TIKU_C_TEXT, TIKU_C_DOC, fade[band]);
+    }
+    return wnet_accent_ink(wsdk_color(fl_band_rgb[band]));
+}
+
 /** @brief Return the colour of an aircraft's mark, grey in a stale table. */
 static tiku_rgb_t fl_colour(const fl_app_t *st, const fl_air_t *a)
 {
@@ -408,7 +422,7 @@ static tiku_rgb_t fl_colour(const fl_app_t *st, const fl_air_t *a)
     if (fl_emergency(a)) return wsdk_color(TIKU_RGB(0xdc, 0x26, 0x26));
     if (!(a->has & FL_HAS_ALT)) return tiku_dim(TIKU_C_TEXT, TIKU_C_DOC);
     while (band < 3u && a->alt_ft >= fl_band_ft[band]) band++;
-    return wnet_accent_ink(wsdk_color(fl_band_rgb[band]));
+    return fl_band_colour(band);
 }
 
 /** @brief Return the callsign, the registration or the address. */
@@ -493,7 +507,7 @@ static void fl_draw_scope(tiku_surface_t *s, const fl_app_t *st,
         int y = l->scope.y + l->scope.h - (i % 2 == 0 ? 2 : 1) * sf->height;
 
         tiku_fill_circle(s, x + 3, y + sf->height / 2, 3,
-                         wnet_accent_ink(wsdk_color(fl_band_rgb[i])));
+                         fl_band_colour((unsigned)i));
         used[3 + i] = fl_fixed(s, x + 11, y, fl_band_label[i]);
         used[3 + i].x -= 11;
         used[3 + i].w += 11;
@@ -578,7 +592,8 @@ static void fl_draw_detail(tiku_surface_t *s, const fl_app_t *st,
     fl_where(a, fl_since(st), &east, &north);
     wnet_fmt_fixed(m->away, 1, num, sizeof num);
     snprintf(right, sizeof right, "%s nm %s", num, fl_compass(east, north));
-    fl_line(s, l, 0, tiku_font_bold(), fl_name(a), fl_colour(st, a), right,
+    fl_line(s, l, 0, tiku_font_bold(), fl_name(a),
+            tiku_theme_achromatic() ? TIKU_C_TEXT : fl_colour(st, a), right,
             TIKU_C_TEXT);
 
     snprintf(left, sizeof left, "%s%s%s",

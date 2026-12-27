@@ -1893,11 +1893,36 @@ static int same_pixels(const tiku_surface_t *a, const tiku_surface_t *b,
     return 1;
 }
 
+/** @brief Return the largest difference between two colours' channels. */
+static int colour_gap(tiku_rgb_t a, tiku_rgb_t b)
+{
+    int gap = 0;
+
+    for (int shift = 0; shift < 24; shift += 8) {
+        int d = (int)((a >> shift) & 0xffu) - (int)((b >> shift) & 0xffu);
+        if (d < 0) d = -d;
+        if (d > gap) gap = d;
+    }
+    return gap;
+}
+
+/** @brief Save the window in the theme without colour. */
+static void save_mono(w_host_t *hc, const char *preview_dir, const char *name)
+{
+    char p[256];
+
+    if (!preview_dir) return;
+    snprintf(p, sizeof p, "%s/widget_%s_mono.ppm", preview_dir, name);
+    tiku_theme_set(tiku_theme_mono());
+    wh_redraw(hc, 1u);
+    save_ppm(&hc->surf, p);
+}
+
 /**
  * @brief Compare the drawing with an empty scope: a callsign stays off the
  *        altitude legend, and a ring marks the aircraft that is described.
  */
-static void test_flights_drawing(void)
+static void test_flights_drawing(const char *preview_dir)
 {
     /* CROWDED is 60 pixels left of the centre and 82 below it, with the
      * legend on its left and the second aircraft on its right. */
@@ -1935,6 +1960,30 @@ static void test_flights_drawing(void)
     CHECK(strcmp(w->chosen, "dd0001") == 0);
     CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 88, 251, 1, 1 }));
     CHECK(same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 110, 251, 1, 1 }));
+
+    /* The four altitude colours differ from each other and from the ground
+     * by at least 32 levels, in the theme without colour too. */
+    for (int theme = 0; theme < 3; theme++) {
+        static const int at[4][2] = { { 19, 261 }, { 19, 276 }, { 0, 261 },
+                                      { 0, 276 } };
+        tiku_rgb_t c[5];
+
+        tiku_theme_set(theme == 0 ? NULL : theme == 1 ? tiku_theme_dark()
+                                                      : tiku_theme_mono());
+        wh_redraw(&blank, 1u);
+        for (int i = 0; i < 4; i++) {
+            const char *label = i == 2 ? "<30k" : "30k+";
+            int x = i < 2 ? at[i][0]
+                          : 280 - tiku_text_width(wsdk_small_font(), label) - 8;
+            c[i] = blank.surf.px[at[i][1] * blank.surf.stride + x];
+        }
+        c[4] = TIKU_C_DOC;
+        for (int i = 0; i < 5; i++) {
+            for (int k = 0; k < i; k++) CHECK(colour_gap(c[i], c[k]) >= 32);
+        }
+    }
+    save_mono(&hc, preview_dir, "flights");
+    tiku_theme_set(NULL);
 
     app->stop(w);
     app->stop(none);
@@ -2084,7 +2133,7 @@ int main(int argc, char **argv)
     test_flights_reader();
     test_flights_geometry();
     test_flights(preview_dir);
-    test_flights_drawing();
+    test_flights_drawing(preview_dir);
     test_flights_sources(preview_dir);
 
     printf("loadable_widgets (20 packages): %d checks, %d failed\n", checks, fails);

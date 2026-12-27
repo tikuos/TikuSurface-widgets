@@ -178,6 +178,18 @@ static const char mock_nominatim[] =
     "[{\"lat\":\"1.29450\",\"lon\":\"103.77600\","
     "\"display_name\":\"Kent Ridge, Queenstown, Singapore\"}]";
 
+/* Replies of a Nominatim service for two postcodes of airports. */
+static const char mock_code_in[] =
+    "[{\"place_id\":382332404,\"licence\":\"Data \xc2\xa9 OpenStreetMap "
+    "contributors, ODbL 1.0. http://osm.org/copyright\",\"lat\":\"28.5445012\","
+    "\"lon\":\"77.1239183\",\"category\":\"place\",\"type\":\"postcode\","
+    "\"name\":\"110037\",\"display_name\":\"110037, Najafgarh, Delhi, South "
+    "West Delhi, Delhi, India\",\"boundingbox\":[\"28.4994982\"]}]";
+static const char mock_code_gb[] =
+    "[{\"lat\":\"51.4691673\",\"lon\":\"-0.4509485\",\"display_name\":"
+    "\"TW6 1EW, London Borough of Hillingdon, Greater London, England, United "
+    "Kingdom\"}]";
+
 static const char mock_poll[] =
     "{\"code\":0,\"data\":{\"url\":"
     "\"https://s3.ap-southeast-1.amazonaws.com/datagovsg/dengue.geojson?sig=ok\"}}";
@@ -644,6 +656,9 @@ typedef struct {
     int         status;      /**< Status code reported, 200 when zero */
     int         ecb_day2;    /**< Serve the second day's reference file */
     const char *aircraft;    /**< Aircraft reply served, or NULL for the first */
+    const char *search;      /**< Reply of a postcode search, or NULL */
+    int         searches;    /**< Postcode searches among reqs_seen */
+    char        search_url[320];
     char        last_url[320];
     int         rain_seen;   /**< Requests to RainViewer, not in reqs_seen */
     int         rain_index_seen;
@@ -667,7 +682,12 @@ static uint32_t mock_http_begin(const char *url, int stream)
     int rain = 0;
 
     if (!url) return 0u;
-    if (strstr(url, "nominatim.openstreetmap.org")) payload = mock_nominatim;
+    if (strstr(url, "/search?format=jsonv2&") && mhttp.search) {
+        payload = mhttp.search;
+        mhttp.searches++;
+        snprintf(mhttp.search_url, sizeof mhttp.search_url, "%s", url);
+    }
+    else if (strstr(url, "nominatim.openstreetmap.org")) payload = mock_nominatim;
     else if (strstr(url, "api-open.data.gov.sg")) payload = mock_poll;
     else if (strstr(url, "s3.ap-southeast-1.amazonaws.com")) payload = mock_geojson;
     else if (strstr(url, "nea.gov.sg")) payload = mock_nea_html;
@@ -1766,6 +1786,13 @@ static void test_flights_reader(void)
     }
 }
 
+/** @brief Split a setting into buffers of the widget's sizes. */
+static fl_source_t split(const char *setting, char place[48], char url[128],
+                         char search[128])
+{
+    return fl_split_setting(setting, place, 48u, url, 128u, search, 128u);
+}
+
 /** @brief Distances, compass points, projection and movement. */
 static void test_flights_geometry(void)
 {
@@ -1773,7 +1800,7 @@ static void test_flights_geometry(void)
         "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
         "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"
     };
-    char place[48], url[128];
+    char place[48], url[128], search[128];
     float east, north;
     fl_air_t a;
 
@@ -1814,21 +1841,104 @@ static void test_flights_geometry(void)
     fl_where(&a, 10.0f, &east, &north);
     CHECK(near_to(east, 1.0f, 0.0f) && near_to(north, 2.0f, 0.0f));
 
-    CHECK(fl_split_setting(" Harbour Town ", place, sizeof place, url,
-                           sizeof url) == FL_SRC_LOL);
-    CHECK(strcmp(place, "Harbour Town") == 0);
-    CHECK(fl_split_setting("1,2 ;", place, sizeof place, url, sizeof url) ==
-          FL_SRC_LOL);
+    CHECK(split(" Harbour Town ", place, url, search) == FL_SRC_LOL);
+    CHECK(strcmp(place, "Harbour Town") == 0 && strcmp(search, FL_SEARCH) == 0);
+    CHECK(split("1,2 ;", place, url, search) == FL_SRC_LOL);
     CHECK(strcmp(place, "1,2") == 0);
-    CHECK(fl_split_setting("1,2; adsb.lol", place, sizeof place, url,
-                           sizeof url) == FL_SRC_LOL);
-    CHECK(fl_split_setting("1,2;adsb.fi ", place, sizeof place, url,
-                           sizeof url) == FL_SRC_FI);
-    CHECK(fl_split_setting("1,2; http://h/aircraft.json", place, sizeof place,
-                           url, sizeof url) == FL_SRC_URL);
+    CHECK(split("1,2; adsb.lol", place, url, search) == FL_SRC_LOL);
+    CHECK(split("1,2;adsb.fi ", place, url, search) == FL_SRC_FI);
+    CHECK(split("1,2; http://h/aircraft.json", place, url, search) ==
+          FL_SRC_URL);
     CHECK(strcmp(url, "http://h/aircraft.json") == 0);
-    CHECK(fl_split_setting("1,2; ftp://h", place, sizeof place, url,
-                           sizeof url) == FL_SRC_BAD);
+    CHECK(split("1,2; ftp://h", place, url, search) == FL_SRC_BAD);
+    CHECK(split("X1, Y ;; https://h/search ", place, url, search) == FL_SRC_LOL);
+    CHECK(strcmp(place, "X1, Y") == 0 && strcmp(search, "https://h/search") == 0);
+    CHECK(split("1,2; adsb.fi ;http://h/s", place, url, search) == FL_SRC_FI);
+    CHECK(strcmp(search, "http://h/s") == 0);
+    CHECK(split("1,2; adsb.fi; ", place, url, search) == FL_SRC_FI);
+    CHECK(strcmp(search, FL_SEARCH) == 0);
+    CHECK(split("1,2; adsb.fi; h/s", place, url, search) == FL_SRC_BAD);
+}
+
+/** @brief Postcodes in the setting, their search and its reply. */
+static void test_flights_postcodes(void)
+{
+    static const struct {
+        const char *place, *code, *country;
+        fl_place_t  kind;
+    } cases[] = {
+        { "110037, India", "110037", "India", FL_PLACE_CODE },
+        { "110037 , New Delhi, India", "110037", "India", FL_PLACE_CODE },
+        { "TW6 1EW, UK", "TW6 1EW", "UK", FL_PLACE_CODE },
+        { "tw6 1ew, uk", "tw6 1ew", "uk", FL_PLACE_CODE },
+        { "D02 X285,Ireland", "D02 X285", "Ireland", FL_PLACE_CODE },
+        { "LV-1053, LV", "LV-1053", "LV", FL_PLACE_CODE },
+        { "12345-6789, USA", "12345-6789", "USA", FL_PLACE_CODE },
+        { "75001, \xc3\x89tats", "75001", "\xc3\x89tats", FL_PLACE_CODE },
+        { "110037", "110037", "", FL_PLACE_BARE },
+        { "TW6 1EW,", "TW6 1EW", "", FL_PLACE_BARE },
+        { "Singapore", NULL, NULL, FL_PLACE_NAME },
+        { "Delhi, India", NULL, NULL, FL_PLACE_NAME },
+        { "Ab, Cd", NULL, NULL, FL_PLACE_NAME },
+        { "Area 51, USA", NULL, NULL, FL_PLACE_NAME },
+        { "Paris 15", NULL, NULL, FL_PLACE_NAME },
+        { "B\xc3\xa9 1, France", NULL, NULL, FL_PLACE_NAME },
+        { "95.5, 20", NULL, NULL, FL_PLACE_NAME },
+        { "95, 200", NULL, NULL, FL_PLACE_NAME },
+        { "12345678901, India", NULL, NULL, FL_PLACE_NAME },
+        { "1.1, India", NULL, NULL, FL_PLACE_NAME },
+        { "", NULL, NULL, FL_PLACE_NAME }
+    };
+    static const char *const none[] = {
+        "[]", "", "<html>", "[{\"lat\":\"1.5\"}]", "[{\"lat\":1.5,\"lon\":2.5}]",
+        "[{\"lat\":\"91\",\"lon\":\"2\"}]", "[{\"lat\":\"-91\",\"lon\":\"2\"}]",
+        "[{\"lat\":\"1\",\"lon\":\"-181\"}]", "[{\"lat\":\"1\",\"lon\":\"181\"}]",
+        "[{\"lat\":\"1x\",\"lon\":\"2\"}]", "[{\"lat\":\"\",\"lon\":\"2\"}]"
+    };
+    char code[12], country[40], url[320], name[48], tiny[13];
+    float lat = 7.0f, lon = 8.0f;
+
+    for (size_t i = 0u; i < sizeof cases / sizeof cases[0]; i++) {
+        CHECK(fl_split_postcode(cases[i].place, code, sizeof code, country,
+                                sizeof country) == cases[i].kind);
+        CHECK(!cases[i].code || (strcmp(code, cases[i].code) == 0 &&
+                                 strcmp(country, cases[i].country) == 0));
+    }
+
+    CHECK(fl_search_url(url, sizeof url, FL_SEARCH, "TW6 1EW", "United Kingdom"));
+    CHECK(strcmp(url, "https://nominatim.openstreetmap.org/search?format=jsonv2"
+                      "&limit=1&accept-language=en&postalcode=TW6%201EW"
+                      "&country=United%20Kingdom") == 0);
+    /* An address that does not fit whole is refused at each length. */
+    for (size_t cap = 1u; cap <= strlen(url); cap++) {
+        char part[320];
+        CHECK(!fl_search_url(part, cap, FL_SEARCH, "TW6 1EW", "United Kingdom"));
+    }
+
+    CHECK(fl_search_result(mock_code_in, &lat, &lon, name, sizeof name));
+    CHECK(near_to(lat, 28.5445f, 0.0001f) && near_to(lon, 77.1239f, 0.0001f));
+    CHECK(strcmp(name, "110037, Najafgarh") == 0);
+    CHECK(fl_search_result(mock_code_gb, &lat, &lon, name, sizeof name));
+    CHECK(near_to(lat, 51.4692f, 0.0001f) && near_to(lon, -0.4509f, 0.0001f));
+    CHECK(strcmp(name, "TW6 1EW, London Borough of Hillingdon") == 0);
+    CHECK(fl_search_result(mock_code_gb, &lat, &lon, tiny, sizeof tiny));
+    CHECK(strcmp(tiny, "TW6 1EW, Lon") == 0);
+    CHECK(fl_search_result("[{\"lat\":\"1\",\"lon\":\"2\",\"display_name\":"
+                           "\"12345678901\xc3\xa9\"}]", &lat, &lon, tiny,
+                           sizeof tiny));
+    CHECK(strcmp(tiny, "12345678901") == 0);
+    CHECK(fl_search_result("[{\"lat\":\"-90\",\"lon\":\"-180\"}]", &lat, &lon,
+                           name, sizeof name));
+    CHECK(lat == -90.0f && lon == -180.0f && name[0] == '\0');
+    CHECK(fl_search_result("[{\"lat\":\"90\",\"lon\":\"180\"}]", &lat, &lon,
+                           name, sizeof name));
+    CHECK(lat == 90.0f && lon == 180.0f);
+    for (size_t i = 0u; i < sizeof none / sizeof none[0]; i++) {
+        lat = 7.0f;
+        lon = 8.0f;
+        CHECK(!fl_search_result(none[i], &lat, &lon, name, sizeof name));
+        CHECK(lat == 7.0f && lon == 8.0f);
+    }
 }
 
 /** @brief Start the widget with a setting and run its first refresh. */
@@ -1850,17 +1960,27 @@ static fl_app_t *start_flights(const char *store, w_host_t *hc,
 /** @brief Tap the map at a position given in nautical miles. */
 static void tap_map(fl_app_t *w, float east, float north)
 {
-    static const float nm[FL_RANGES] = { 10.0f, 25.0f, 50.0f, 100.0f };
+    static const float nm[FL_RANGES] = { 2.0f, 5.0f, 10.0f, 25.0f, 50.0f,
+                                         100.0f };
     float scale = 144.0f / nm[w->range];
 
     send_click(&widget_flights_app, w, 207 + (int)(east * scale),
                221 - (int)(north * scale));
 }
 
-/** @brief Tap one of the four ranges. */
-static void tap_range(fl_app_t *w, int index)
+/** @brief Tap a zoom button: the one for a closer range is at the right. */
+static void tap_zoom(fl_app_t *w, int closer)
 {
-    send_click(&widget_flights_app, w, 409 + 41 * index + 20, 212);
+    send_click(&widget_flights_app, w, closer ? 548 : 435, 200);
+}
+
+/** @brief Tap a zoom button until the range is the one of this index. */
+static void tap_range(fl_app_t *w, unsigned index)
+{
+    for (int i = 0; i < FL_RANGES && w->range != index; i++) {
+        tap_zoom(w, w->range > index);
+    }
+    CHECK(w->range == index);
 }
 
 /** @brief Return the ticks of 200 ms from tick @p t to the next attempt. */
@@ -1919,18 +2039,18 @@ static void test_flights(const char *preview_dir)
 
     /* A smaller range is a part of the loaded one. A larger range is
      * requested at once, and the range is saved. */
-    tap_range(w, 1);
+    tap_range(w, 3u);
     run_ticks(app, w, &t, 60);
-    CHECK(w->range == 1u && mhttp.reqs_seen == 2);
+    CHECK(w->range == 3u && mhttp.reqs_seen == 2);
     read_store("/data/ts/flights", store, sizeof store);
     CHECK(strstr(store, "place=10.004,20.004\nrange=25\n") != NULL);
-    tap_range(w, 3);
+    tap_range(w, 5u);
     run_ticks(app, w, &t, 60);
-    CHECK(w->range == 3u && mhttp.reqs_seen == 3);
+    CHECK(w->range == 5u && mhttp.reqs_seen == 3);
     CHECK(strstr(mhttp.last_url, "/10.00/20.00/193") != NULL);
 
     /* A larger range tapped while a request is open is requested next. */
-    tap_range(w, 0);
+    tap_range(w, 2u);
     click_sync(app, w, &hc);
     run_ticks(app, w, &t, 12);
     CHECK(w->core.fetch.id == 0u && mhttp.reqs_seen == 4);
@@ -1940,7 +2060,7 @@ static void test_flights(const char *preview_dir)
     app->tick(w, (int64_t)++t * 200000LL);
     CHECK(w->core.fetch.id != 0u && mhttp.reqs_seen == 5);
     CHECK(strstr(mhttp.last_url, "/10.00/20.00/43") != NULL);
-    tap_range(w, 2);
+    tap_range(w, 4u);
     run_ticks(app, w, &t, 60);
     CHECK(mhttp.reqs_seen == 6 && w->loaded_nm == 110);
 
@@ -1959,10 +2079,10 @@ static void test_flights(const char *preview_dir)
     CHECK(mhttp.reqs_seen == 8 && w->limited && w->table[w->live].count == 4u);
     mhttp.status = 0;
     CHECK(near_to((float)ticks_to_due(w, t), 4719.0f, 25.0f));
-    tap_range(w, 3);
+    tap_range(w, 5u);
     run_ticks(app, w, &t, 20);
-    CHECK(w->range == 3u && mhttp.reqs_seen == 8);
-    tap_range(w, 2);
+    CHECK(w->range == 5u && mhttp.reqs_seen == 8);
+    tap_range(w, 4u);
     run_ticks(app, w, &t, ticks_to_due(w, t) - 102);
     CHECK(mhttp.reqs_seen == 8);
 
@@ -2034,7 +2154,7 @@ static tiku_rgb_t pixel(const w_host_t *hc, int x, int y)
 /** @brief Return the colour of a rain strength, 1 to 4, in the legend. */
 static tiku_rgb_t rain_swatch(const w_host_t *hc, int strength)
 {
-    return pixel(hc, 409 + (strength - 1) * 165 / 4 + 20, 303);
+    return pixel(hc, 409 + (strength - 1) * 165 / 4 + 20, 295);
 }
 
 /**
@@ -2102,7 +2222,7 @@ static void test_flights_drawing(const char *preview_dir)
         wh_redraw(&blank, 1u);
         for (int i = 0; i < 4; i++) {
             c[i] = pixel(&blank, 412 + i % 2 * 82,
-                         246 + i / 2 * 15 + sf->height / 2);
+                         240 + i / 2 * 15 + sf->height / 2);
             r[i] = rain_swatch(&blank, i + 1);
         }
         c[4] = TIKU_C_DOC & 0xffffffu;
@@ -2320,18 +2440,18 @@ static void test_flights_rain(const char *preview_dir)
 
     /* A smaller range uses the image; the squares move with the scale. The
      * larger range needs another zoom of the same frame. */
-    tap_range(w, 1);
+    tap_range(w, 3u);
     run_ticks(app, w, &t, 20);
     CHECK(mhttp.rain_seen == 2);
     CHECK(pixel(&hc, 207 + 172, 221 - 114) == rain_swatch(&hc, 4));
     CHECK(pixel(&hc, 293, 163) == dry);
-    tap_range(w, 3);
+    tap_range(w, 5u);
     CHECK(pixel(&hc, 207 + 43, 221 - 29) == rain_swatch(&hc, 4));
     run_ticks(app, w, &t, 60);
     CHECK(mhttp.rain_seen == 3 && mhttp.rain_index_seen == 1);
     CHECK(w->rain.zoom == 6 && strstr(mhttp.rain_url, "/256/6/") != NULL);
     CHECK(pixel(&hc, 293, 163) == rain_swatch(&hc, 4));
-    tap_range(w, 2);
+    tap_range(w, 4u);
     run_ticks(app, w, &t, 60);
     CHECK(mhttp.rain_seen == 4 && w->rain.zoom == 7);
 
@@ -2433,7 +2553,7 @@ static void test_flights_rain(const char *preview_dir)
 
     /* The window may close while the image arrives. */
     w = start_flights("place=10,20\n", &hc, &svcs, &t);
-    tap_range(w, 3);
+    tap_range(w, 5u);
     for (int i = 0; i < 100 && w->png == NULL; i++) run_ticks(app, w, &t, 1);
     CHECK(w->png != NULL);
     app->stop(w);
@@ -2456,7 +2576,8 @@ static void test_flights_sources(const char *preview_dir)
                       &t);
     CHECK(strcmp(mhttp.last_url, "https://opendata.adsb.fi/api/v3/lat/12.35/"
                                  "lon/-45.68/dist/173") == 0);
-    CHECK(w->range == 3u && strcmp(w->name, "Harbour Town, ZZ") == 0);
+    CHECK(w->range == 5u && strcmp(w->name, "Harbour Town, ZZ") == 0);
+    CHECK(strcmp(fl_place_credit(w), "Place: Open-Meteo") == 0);
     read_store("/data/ts/flights", store, sizeof store);
     CHECK(strcmp(store, "place=Harbour Town; adsb.fi\nrange=100\n"
                         "geo_for=Harbour Town\nname=Harbour Town, ZZ\n"
@@ -2501,9 +2622,9 @@ static void test_flights_sources(const char *preview_dir)
         run_ticks(app, w, &t, 5);
         seen = mhttp.reqs_seen;
         CHECK(ticks_to_due(w, t) > 25);
-        tap_range(w, 3);
+        tap_range(w, 5u);
         run_ticks(app, w, &t, 20);
-        CHECK(w->range == 3u && mhttp.reqs_seen == seen);
+        CHECK(w->range == 5u && mhttp.reqs_seen == seen);
         run_ticks(app, w, &t, 510);
         CHECK(mhttp.reqs_seen >= seen + 9 && mhttp.reqs_seen <= seen + 11);
     }
@@ -2531,6 +2652,176 @@ static void test_flights_sources(const char *preview_dir)
     app->stop(w);
     CHECK(!mhttp.active);
     free(hc.px);
+}
+
+/** @brief A postcode opens close by and is searched once. */
+static void test_flights_locality(const char *preview_dir)
+{
+    const tiku_app_descriptor_t *app = &widget_flights_app;
+    w_host_t hc, blank;
+    tiku_app_services_t svcs;
+    fl_app_t *w;
+    char store[512];
+    int t;
+
+    /* The setting starts another place, and its search is the first request.
+     * It opens at 5 miles, and only the map has the exact coordinates. */
+    w = start_flights("place=10,20\nrange=100\n", &hc, &svcs, &t);
+    CHECK(w->range == 5u && w->kind == FL_PLACE_POINT);
+    mhttp.search = mock_code_in;
+    write_store("/data/ts/flights", "place=110037, India\nrange=100\n");
+    run_ticks(app, w, &t, 60);
+    CHECK(mhttp.searches == 1 && mhttp.reqs_seen == 3);
+    CHECK(strcmp(mhttp.search_url,
+                 "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1"
+                 "&accept-language=en&postalcode=110037&country=India") == 0);
+    CHECK(strcmp(mhttp.last_url,
+                 "https://api.adsb.lol/v2/point/28.54/77.12/35") == 0);
+    CHECK(strstr(mhttp.rain_url, "/256/7/28.54/77.12/2/1_0.png") != NULL);
+    CHECK(near_to(w->lat, 28.5445f, 0.0001f) && w->range == 1u);
+    CHECK(strcmp(w->name, "110037, Najafgarh") == 0);
+    read_store("/data/ts/flights", store, sizeof store);
+    CHECK(strcmp(store, "place=110037, India\nrange=5\ngeo_for=110037, India\n"
+                        "name=110037, Najafgarh\nlat=28.5445\nlon=77.1239\n") == 0);
+    CHECK(strcmp(fl_caption(w), "110037, Najafgarh") == 0);
+    CHECK(strcmp(fl_place_credit(w), "Place: \xc2\xa9 OpenStreetMap") == 0);
+    save_previews(&hc, preview_dir, "flights_code");
+    tiku_theme_set(NULL);
+
+    /* Closer and farther by one step for each tap, as far as they go. A
+     * button at its end does nothing, and one let go outside does nothing. */
+    wh_redraw(&hc, 1u);
+    tap_zoom(w, 1);
+    CHECK(w->range == 0u);
+    tap_zoom(w, 1);
+    CHECK(w->range == 0u && w->pressed == -1);
+    run_ticks(app, w, &t, 60);
+    CHECK(mhttp.reqs_seen == 3);
+    for (int i = 1; i < FL_RANGES + 2; i++) {
+        tap_zoom(w, 0);
+        CHECK(w->range == (i < FL_RANGES ? i : FL_RANGES - 1));
+    }
+    {
+        tiku_event_t ev = { .type = TIKU_EVENT_POINTER_DOWN, .button = 1u,
+                            .x = 548, .y = 200 };
+        app->event(w, &ev);
+        CHECK(w->pressed == 0);
+        ev.type = TIKU_EVENT_POINTER_UP;
+        ev.x = 435;
+        app->event(w, &ev);
+        CHECK(w->range == FL_RANGES - 1 && w->pressed == -1);
+    }
+    app->stop(w);
+
+    /* The saved coordinates and range are used after a restart, and another
+     * source or search leaves them as they are. */
+    w = start_flights("place=110037, India\nrange=2\ngeo_for=110037, India\n"
+                      "name=110037, Najafgarh\nlat=28.5445\nlon=77.1239\n",
+                      &blank, &svcs, &t);
+    CHECK(mhttp.reqs_seen == 1 && w->range == 0u && w->have_geo);
+    mhttp.search = mock_code_in;
+    write_store("/data/ts/flights",
+                "place=110037, India; adsb.fi; https://h.example/search\n"
+                "range=2\ngeo_for=110037, India\nname=110037, Najafgarh\n"
+                "lat=28.5445\nlon=77.1239\n");
+    run_ticks(app, w, &t, 20);
+    CHECK(mhttp.searches == 0 && w->source == FL_SRC_FI && w->range == 0u);
+    CHECK(strcmp(mhttp.last_url, "https://opendata.adsb.fi/api/v3/lat/28.54/"
+                                 "lon/77.12/dist/10") == 0);
+
+    /* The search named in the setting is used for the next postcode. */
+    mhttp.search = mock_code_gb;
+    write_store("/data/ts/flights",
+                "place=TW6 1EW, UK; adsb.fi; https://h.example/search\n");
+    run_ticks(app, w, &t, 40);
+    CHECK(mhttp.searches == 1);
+    CHECK(strcmp(mhttp.search_url,
+                 "https://h.example/search?format=jsonv2&limit=1"
+                 "&accept-language=en&postalcode=TW6%201EW&country=UK") == 0);
+    CHECK(strcmp(w->name, "TW6 1EW, London Borough of Hillingdon") == 0);
+
+    /* A postcode that does not exist is not searched again by itself, and
+     * nothing else is requested. Sync searches once more. */
+    mhttp.search = "[]";
+    write_store("/data/ts/flights", "place=999999, India\n");
+    run_ticks(app, w, &t, 12000);
+    CHECK(mhttp.searches == 2 && w->not_found && !w->have_geo);
+    CHECK(strcmp(fl_caption(w), "Place not found") == 0);
+    {
+        int seen = mhttp.reqs_seen, rain = mhttp.rain_index_seen;
+        run_ticks(app, w, &t, 2000);
+        CHECK(mhttp.reqs_seen == seen && mhttp.rain_index_seen == rain);
+    }
+    click_sync(app, w, &blank);
+    run_ticks(app, w, &t, 12000);
+    CHECK(mhttp.searches == 3 && w->not_found);
+    write_store("/data/ts/flights", "place=999998, India\n");
+    run_ticks(app, w, &t, 1);
+    CHECK(strcmp(fl_caption(w), "999998, India") == 0);
+    run_ticks(app, w, &t, 200);
+    CHECK(mhttp.searches == 4 && w->not_found);
+    mhttp.search = mock_code_in;
+    click_sync(app, w, &blank);
+    run_ticks(app, w, &t, 40);
+    CHECK(mhttp.searches == 5 && w->have_geo && !w->not_found);
+
+    /* Nor is it after a refusal, but after an error of the server or a reply
+     * that is not the service's. */
+    for (int i = 0; i < 4; i++) {
+        static const int status[] = { 403, 429, 503, 0 };
+        int before = mhttp.searches;
+
+        mhttp.status = status[i];
+        mhttp.search = i == 3 ? "<html>" : "[]";
+        write_store("/data/ts/flights", i % 2 == 0 ? "place=1001, Latvia\n"
+                                                   : "place=1002, Latvia\n");
+        run_ticks(app, w, &t, 4000);
+        CHECK(!w->have_geo && !w->not_found);
+        CHECK(w->answered == (i < 2));
+        CHECK(strcmp(fl_caption(w), i < 2 ? "Postcode search refused"
+                                    : i % 2 == 0 ? "1001, Latvia"
+                                                 : "1002, Latvia") == 0);
+        CHECK(i < 2 ? mhttp.searches == before + 1
+                    : mhttp.searches > before + 1 && mhttp.searches < before + 6);
+    }
+    mhttp.status = 0;
+
+    /* Without its country a postcode is not searched. The caption asks for
+     * the country, and adding it starts the search. */
+    mhttp.search = mock_code_in;
+    {
+        int seen = mhttp.reqs_seen;
+        write_store("/data/ts/flights", "place=110037\n");
+        run_ticks(app, w, &t, 2000);
+        click_sync(app, w, &blank);
+        run_ticks(app, w, &t, 200);
+        CHECK(mhttp.reqs_seen == seen && w->kind == FL_PLACE_BARE);
+        CHECK(strcmp(w->core.status, "Saved") == 0);
+        CHECK(strcmp(fl_caption(w), "Add the country after the postcode") == 0);
+        CHECK(fl_place_credit(w)[0] == '\0');
+        fl_rain_text(w, store, sizeof store);
+        CHECK(strcmp(store, "Rain") == 0);
+        save_previews(&blank, preview_dir, "flights_bare");
+        tiku_theme_set(NULL);
+        write_store("/data/ts/flights", "place=110037, India\n");
+        run_ticks(app, w, &t, 40);
+        CHECK(mhttp.reqs_seen == seen + 2 && w->have_geo);
+        CHECK(strcmp(fl_caption(w), "110037, Najafgarh") == 0);
+        write_store("/data/ts/flights", "place=110037, India;; h/search\n");
+        run_ticks(app, w, &t, 200);
+        CHECK(mhttp.reqs_seen == seen + 2);
+        CHECK(strcmp(fl_caption(w), "Unknown source or search") == 0);
+
+        /* Coordinates saved for the postcode alone are used. */
+        write_store("/data/ts/flights", "place=10115\ngeo_for=10115\n"
+                                        "name=Berlin, DE\nlat=52.5\nlon=13.4\n");
+        run_ticks(app, w, &t, 40);
+        CHECK(strcmp(fl_caption(w), "Berlin, DE") == 0);
+        CHECK(strstr(mhttp.last_url, "/v2/point/52.50/13.40/") != NULL);
+    }
+    app->stop(w);
+    free(hc.px);
+    free(blank.px);
 }
 
 /** @brief Give a settings file the time that the board's store reports. */
@@ -2693,11 +2984,13 @@ int main(int argc, char **argv)
     test_podcast(preview_dir);
     test_flights_reader();
     test_flights_geometry();
+    test_flights_postcodes();
     test_flights(preview_dir);
     test_flights_drawing(preview_dir);
     test_flights_rain_data();
     test_flights_rain(preview_dir);
     test_flights_sources(preview_dir);
+    test_flights_locality(preview_dir);
     test_settings_followed();
 
     printf("loadable_widgets (20 packages): %d checks, %d failed\n", checks, fails);

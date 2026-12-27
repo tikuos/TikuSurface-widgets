@@ -30,7 +30,7 @@
 /*---------------------------------------------------------------------------*/
 
 #define FL_ROWS          256u     /**< Aircraft kept from one reply */
-#define FL_RANGES        4
+#define FL_RANGES        6
 #define FL_BODY_CAP      2048u    /**< Bytes kept of a place search reply */
 #define FL_NM_PER_DEG    60.0f    /**< Nautical miles per degree of latitude */
 #define FL_PNG_CAP       131072u  /**< Largest rain image accepted, in bytes */
@@ -38,6 +38,8 @@
 
 /** @brief Longest time, in seconds, that a position is advanced. */
 #define FL_COAST_S       300.0f
+/** @brief Search for postcodes, if the setting names no other. */
+#define FL_SEARCH        "https://nominatim.openstreetmap.org/search"
 
 /** @brief Fields that an aircraft's report carried. */
 #define FL_HAS_LAT       0x01u
@@ -58,6 +60,14 @@ typedef enum {
     FL_SRC_URL,       /**< The aircraft.json of a receiver */
     FL_SRC_BAD        /**< The setting names none of these */
 } fl_source_t;
+
+/** @brief How the setting names the place. */
+typedef enum {
+    FL_PLACE_NAME = 0,
+    FL_PLACE_CODE,    /**< A postcode and its country */
+    FL_PLACE_BARE,    /**< A postcode without a country */
+    FL_PLACE_POINT    /**< Coordinates */
+} fl_place_t;
 
 /** @brief What the open request asks for. */
 typedef enum {
@@ -119,15 +129,18 @@ typedef struct {
     char        geo_for[48];   /**< Place the coordinates were resolved for */
     char        name[48];      /**< Name shown for the coordinates */
     char        url[128];      /**< Address of the receiver, for FL_SRC_URL */
+    char        search[128];   /**< Address of the postcode search */
     uint8_t     source;        /**< fl_source_t */
+    uint8_t     kind;          /**< fl_place_t */
     uint8_t     have_geo;
     uint8_t     have_air;
     uint8_t     not_found;     /**< The place search has no such place */
+    uint8_t     answered;      /**< The postcode search is not asked again */
     uint8_t     limited;       /**< The service refused with status 429 */
     uint8_t     ask;           /**< fl_ask_t */
     uint8_t     range;         /**< Index of the range shown */
     uint8_t     live;          /**< Table shown; the other is read into */
-    int8_t      pressed;       /**< Range pressed, or -1 */
+    int8_t      pressed;       /**< Zoom button pressed, or -1 */
     uint8_t     map_pressed;
     int         asked_nm;      /**< Radius of the open request */
     int         loaded_nm;     /**< Radius of the table shown */
@@ -477,28 +490,131 @@ static inline void fl_trim(char *dst, size_t cap, const char *from,
     dst[n] = '\0';
 }
 
+/** @brief Return whether the text is an address that can be requested. */
+static inline int fl_is_url(const char *s)
+{
+    return strncmp(s, "http://", 7u) == 0 || strncmp(s, "https://", 8u) == 0;
+}
+
 /**
- * @brief Split "place" or "place; source" into the place and its source.
- *        The source is "adsb.lol", "adsb.fi" or the address of a receiver's
- *        aircraft.json, which is copied to @p url.
+ * @brief Split "place", "place; source" or "place; source; search" into its
+ *        parts. The source is "adsb.lol", "adsb.fi" or the address of a
+ *        receiver's aircraft.json, which is copied to @p url. The search is
+ *        the address of a Nominatim service, FL_SEARCH if it is left out.
  */
 static inline fl_source_t fl_split_setting(const char *setting, char *place,
                                            size_t place_cap, char *url,
-                                           size_t url_cap)
+                                           size_t url_cap, char *search,
+                                           size_t search_cap)
 {
     const char *end = setting + strlen(setting);
     const char *semi = strchr(setting, ';');
+    const char *second = semi ? strchr(semi + 1, ';') : NULL;
 
     fl_trim(place, place_cap, setting, semi ? semi : end);
-    url[0] = '\0';
+    url[0] = search[0] = '\0';
+    if (second) fl_trim(search, search_cap, second + 1, end);
+    if (search[0] == '\0') wsdk_copy(search, search_cap, FL_SEARCH);
+    if (!fl_is_url(search)) return FL_SRC_BAD;
     if (!semi) return FL_SRC_LOL;
-    fl_trim(url, url_cap, semi + 1, end);
+    fl_trim(url, url_cap, semi + 1, second ? second : end);
     if (url[0] == '\0' || strcmp(url, "adsb.lol") == 0) return FL_SRC_LOL;
     if (strcmp(url, "adsb.fi") == 0) return FL_SRC_FI;
-    if (strncmp(url, "http://", 7u) == 0 || strncmp(url, "https://", 8u) == 0) {
-        return FL_SRC_URL;
+    return fl_is_url(url) ? FL_SRC_URL : FL_SRC_BAD;
+}
+
+/*---------------------------------------------------------------------------*/
+/* POSTCODES                                                                 */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Return whether the byte is a letter, or part of one beyond ASCII. */
+static inline int fl_is_letter(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           ((unsigned char)c & 0x80u) != 0u;
+}
+
+/**
+ * @brief Split "postcode, country" into its parts.
+ *
+ * The text before the first comma is a postcode if it has a digit, no more
+ * than ten letters, digits, spaces and hyphens, and no word of three letters.
+ * The country is the text after the last comma.
+ *
+ * @return FL_PLACE_CODE, FL_PLACE_BARE without a country, or FL_PLACE_NAME
+ */
+static inline fl_place_t fl_split_postcode(const char *place, char *code,
+                                           size_t code_cap, char *country,
+                                           size_t country_cap)
+{
+    const char *end = place + strlen(place);
+    const char *first = strchr(place, ',');
+    const char *last = strrchr(place, ',');
+    int digits = 0, letters = 0;
+
+    fl_trim(code, code_cap, place, first ? first : end);
+    country[0] = '\0';
+    if (last) fl_trim(country, country_cap, last + 1, end);
+    if (strlen(code) > 10u) return FL_PLACE_NAME;
+    for (const char *p = code; *p != '\0'; p++) {
+        letters = fl_is_letter(*p) ? letters + 1 : 0;
+        if (*p >= '0' && *p <= '9') digits++;
+        else if (letters == 0 && *p != ' ' && *p != '-') return FL_PLACE_NAME;
+        if (letters >= 3) return FL_PLACE_NAME;
     }
-    return FL_SRC_BAD;
+    if (digits == 0) return FL_PLACE_NAME;
+    if (country[0] == '\0') return FL_PLACE_BARE;
+    return fl_is_letter(country[0]) ? FL_PLACE_CODE : FL_PLACE_NAME;
+}
+
+/** @brief Write the search for a postcode. Return zero if it does not fit. */
+static inline int fl_search_url(char *url, size_t cap, const char *search,
+                                const char *code, const char *country)
+{
+    int n = snprintf(url, cap, "%s?format=jsonv2&limit=1&accept-language=en"
+                               "&postalcode=", search);
+
+    if (n < 0 || (size_t)n >= cap || !wnet_url_escape(url, cap, code)) return 0;
+    n = (int)strlen(url);
+    if ((size_t)snprintf(url + n, cap - (size_t)n, "&country=") >=
+        cap - (size_t)n) {
+        return 0;
+    }
+    return wnet_url_escape(url, cap, country);
+}
+
+/**
+ * @brief Take the coordinates of the first result, and as its name the
+ *        postcode and the area it is in. Return zero if there is none.
+ */
+static inline int fl_search_result(const char *body, float *lat, float *lon,
+                                   char *name, size_t cap)
+{
+    char text[24], full[160];
+    const char *end;
+    float at[2];
+
+    for (int i = 0; i < 2; i++) {
+        if (!wnet_json_str(body, i == 0 ? "lat" : "lon", text, sizeof text) ||
+            !wnet_parse_float(text, &at[i], &end) || *end != '\0' ||
+            !(at[i] >= -90.0f * (float)(i + 1) &&
+              at[i] <= 90.0f * (float)(i + 1))) {
+            return 0;
+        }
+    }
+    *lat = at[0];
+    *lon = at[1];
+    (void)wnet_json_str(body, "display_name", full, sizeof full);
+    end = strchr(full, ',');
+    if (end) end = strchr(end + 1, ',');
+    if (!end) end = full + strlen(full);
+    /* A letter of several bytes is kept whole or left out. */
+    while ((size_t)(end - full) >= cap ||
+           ((unsigned char)*end & 0xc0u) == 0x80u) {
+        end--;
+    }
+    fl_trim(name, cap, full, end);
+    return 1;
 }
 
 /*---------------------------------------------------------------------------*/
@@ -513,6 +629,29 @@ static inline int fl_rain_drawn(const fl_app_t *st)
                (int32_t)FL_RAIN_OLD;
 }
 
+/** @brief Return the place's name, or why it has no aircraft. */
+static inline const char *fl_caption(const fl_app_t *st)
+{
+    if (st->source == FL_SRC_BAD) return "Unknown source or search";
+    if (!st->have_geo) {
+        if (st->kind == FL_PLACE_BARE) {
+            return "Add the country after the postcode";
+        }
+        if (st->not_found) return "Place not found";
+        if (st->answered) return "Postcode search refused";
+    }
+    if (st->limited) return "Request limit reached";
+    return st->name[0] ? st->name : st->place;
+}
+
+/** @brief Return the credit for the coordinates of the place. */
+static inline const char *fl_place_credit(const fl_app_t *st)
+{
+    return st->kind == FL_PLACE_NAME   ? "Place: Open-Meteo"
+           : st->kind == FL_PLACE_CODE ? "Place: \xc2\xa9 OpenStreetMap"
+                                       : "";
+}
+
 /** @brief Write the state of the rain radar: its frame's age, or its lack. */
 static inline void fl_rain_text(const fl_app_t *st, char *out, size_t cap)
 {
@@ -521,8 +660,9 @@ static inline void fl_rain_text(const fl_app_t *st, char *out, size_t cap)
         snprintf(out, cap, "%s, %u min ago", st->wet ? "Rain" : "No rain",
                  (unsigned)(made / 57u));
     } else {
-        snprintf(out, cap, "%s", st->rain_sched.failed ? "Rain: no data"
-                                                       : "Rain: loading");
+        snprintf(out, cap, "%s", !st->have_geo           ? "Rain"
+                                 : st->rain_sched.failed ? "Rain: no data"
+                                                         : "Rain: loading");
     }
 }
 

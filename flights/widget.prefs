@@ -6,4 +6,4 @@ group=Place and Source
 key=place
 label=Place:
 default=Singapore
-hint=Place, or "place; adsb.fi", or "place; receiver address"
+hint=City, or "110037, India"; then optionally "; adsb.fi"

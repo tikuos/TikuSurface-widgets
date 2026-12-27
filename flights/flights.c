@@ -27,9 +27,16 @@
 /*---------------------------------------------------------------------------*/
 
 /*
- * Settings writes /data/ts/flights with "place": a name or
- * "latitude,longitude", then optionally ";" and a source. The widget adds
- * the resolved coordinates and the range.
+ * Settings writes /data/ts/flights with "place": a name, "postcode, country"
+ * or "latitude,longitude", then optionally ";" and a source, then ";" and the
+ * address of the postcode search. The widget adds the resolved coordinates
+ * and the range.
+ *
+ * Postcodes are searched with the public Nominatim service, whose policy
+ * (https://operations.osmfoundation.org/policies/nominatim/) asks for kept
+ * results, a credit and an address that can be changed. A postcode is
+ * searched once: after a reply without a result, or a refusal, only Sync or
+ * another setting searches again.
  *
  * adsb.lol allows 500 requests a day from one address without a key, and
  * its interval of 180 schedule units makes 457. adsb.fi allows one request
@@ -45,7 +52,8 @@
 #define FL_MAP_W         379
 #define FL_MAP_H         293
 #define FL_RADIUS        144     /**< Pixels from the centre to the range */
-#define FL_SEG_H         24
+#define FL_ZOOM_H        40
+#define FL_ZOOM_W        52      /**< Width of a zoom button */
 #define FL_LINE_H        17
 #define FL_NOTE_H        15      /**< Line of the legends and the sources */
 #define FL_RAIN_REFRESH  285u
@@ -59,15 +67,17 @@
 #define FL_TAP_PX        16      /**< Farthest a tap may be from a mark */
 #define FL_NAMES         24      /**< Most callsigns drawn on the map */
 #define FL_FIXED         3       /**< Texts that are part of the map */
+#define FL_RANGE_PLACE   4u      /**< Range at first: 50 nautical miles */
+#define FL_RANGE_CODE    1u      /**< Range for a new postcode: 5 */
 
 /** @brief Schedule units between refreshes, by fl_source_t. */
 static const uint16_t fl_refresh[] = { 180u, 30u, 10u, 180u };
-static const uint16_t fl_range_nm[FL_RANGES] = { 10u, 25u, 50u, 100u };
-static const char *const fl_range_label[FL_RANGES] = {
-    "10", "25", "50", "100"
+static const uint16_t fl_range_nm[FL_RANGES] = {
+    2u, 5u, 10u, 25u, 50u, 100u
 };
 static const char *const fl_ring_label[FL_RANGES][2] = {
-    { "5", "10 nm" }, { "12.5", "25 nm" }, { "25", "50 nm" }, { "50", "100 nm" }
+    { "1", "2 nm" }, { "2.5", "5 nm" }, { "5", "10 nm" }, { "12.5", "25 nm" },
+    { "25", "50 nm" }, { "50", "100 nm" }
 };
 
 /*---------------------------------------------------------------------------*/
@@ -78,7 +88,8 @@ typedef struct {
     wnet_frame_t frame;
     tiku_rect_t  map;
     tiku_rect_t  detail;   /**< Description of one aircraft */
-    tiku_rect_t  ranges;
+    tiku_rect_t  zoom[2];  /**< Buttons for a closer and a farther range */
+    tiku_rect_t  range;    /**< The range, between them */
     tiku_rect_t  heights;  /**< Altitude colours */
     tiku_rect_t  rain;     /**< Rain colours and the age of the frame */
     tiku_rect_t  sources;
@@ -100,13 +111,16 @@ static fl_layout_t fl_layout(void)
     x = l.map.x + l.map.w + 12;
     w = l.frame.sub.x + l.frame.sub.w - x;
     l.detail = (tiku_rect_t){ x, l.map.y, w, 6 * FL_LINE_H };
-    l.ranges = (tiku_rect_t){ x, l.detail.y + l.detail.h + 6 + FL_NOTE_H + 2, w,
-                              FL_SEG_H };
-    l.heights = (tiku_rect_t){ x, l.ranges.y + FL_SEG_H + 7, w, 3 * FL_NOTE_H };
-    l.rain = (tiku_rect_t){ x, l.heights.y + l.heights.h + 6, w,
+    l.range = (tiku_rect_t){ x + FL_ZOOM_W, l.detail.y + l.detail.h + 3,
+                             w - 2 * FL_ZOOM_W, FL_ZOOM_H };
+    l.zoom[0] = (tiku_rect_t){ x + w - FL_ZOOM_W, l.range.y, FL_ZOOM_W,
+                               FL_ZOOM_H };
+    l.zoom[1] = (tiku_rect_t){ x, l.range.y, FL_ZOOM_W, FL_ZOOM_H };
+    l.heights = (tiku_rect_t){ x, l.range.y + FL_ZOOM_H + 5, w, 3 * FL_NOTE_H };
+    l.rain = (tiku_rect_t){ x, l.heights.y + l.heights.h + 4, w,
                             2 * FL_NOTE_H + 12 };
-    l.sources = (tiku_rect_t){ x, l.map.y + l.map.h - 2 * FL_NOTE_H, w,
-                               2 * FL_NOTE_H };
+    l.sources = (tiku_rect_t){ x, l.map.y + l.map.h - 3 * FL_NOTE_H, w,
+                               3 * FL_NOTE_H };
     return l;
 }
 
@@ -161,14 +175,14 @@ static void fl_save(fl_app_t *st)
  */
 static int fl_load(fl_app_t *st)
 {
-    char setting[sizeof st->setting];
+    char setting[sizeof st->setting], code[12], country[40];
     float nm;
 
     if (!wsdk_kv_read(FL_STORE_PATH, "place", setting, sizeof setting) ||
         setting[0] == '\0') {
         snprintf(setting, sizeof setting, "%s", FL_DEFAULT);
     }
-    st->range = 2u;
+    st->range = FL_RANGE_PLACE;
     if (fl_kv_float("range", &nm)) {
         for (unsigned i = 0u; i < FL_RANGES; i++) {
             if (nm == (float)fl_range_nm[i]) st->range = (uint8_t)i;
@@ -180,21 +194,28 @@ static int fl_load(fl_app_t *st)
     memcpy(st->setting, setting, sizeof st->setting);
     st->source = (uint8_t)fl_split_setting(st->setting, st->place,
                                            sizeof st->place, st->url,
-                                           sizeof st->url);
+                                           sizeof st->url, st->search,
+                                           sizeof st->search);
     if (st->place[0] == '\0') {
         wsdk_copy(st->place, sizeof st->place, FL_DEFAULT);
     }
     st->have_geo = 0u;
     st->have_air = 0u;
     st->not_found = 0u;
+    st->answered = 0u;
     st->limited = 0u;
     st->loaded_nm = 0;
+    st->core.sched.synced = 0u;
+    st->core.sched.failed = 0u;
     st->rain.zoom = 0;
     st->frame_shown[0] = '\0';
     st->rain_sched.armed = 0u;
     st->chosen[0] = '\0';
     st->name[0] = '\0';
+    st->kind = (uint8_t)fl_split_postcode(st->place, code, sizeof code, country,
+                                          sizeof country);
     if (wnet_place_coords(st->place, &st->lat, &st->lon)) {
+        st->kind = FL_PLACE_POINT;
         st->have_geo = 1u;
         memcpy(st->geo_for, st->place, sizeof st->geo_for);
         memcpy(st->name, st->place, sizeof st->name);
@@ -204,6 +225,8 @@ static int fl_load(fl_app_t *st)
                fl_kv_float("lat", &st->lat) && fl_kv_float("lon", &st->lon)) {
         st->have_geo = 1u;
         (void)wsdk_kv_read(FL_STORE_PATH, "name", st->name, sizeof st->name);
+    } else if (st->kind == FL_PLACE_CODE) {
+        st->range = FL_RANGE_CODE;
     }
     return 1;
 }
@@ -252,10 +275,32 @@ static int fl_sink(void *ctx, const uint8_t *data, size_t len)
     return 1;
 }
 
+/** @brief Write the search for the place. Return zero if it does not fit. */
+static int fl_place_url(const fl_app_t *st, char *url, size_t cap)
+{
+    char code[12], country[40];
+
+    if (st->kind != FL_PLACE_CODE) return wnet_place_url(url, cap, st->place);
+    (void)fl_split_postcode(st->place, code, sizeof code, country,
+                            sizeof country);
+    return fl_search_url(url, cap, st->search, code, country);
+}
+
+/** @brief Take the reply of the search for the place. */
+static int fl_place_result(fl_app_t *st)
+{
+    if (st->kind != FL_PLACE_CODE) {
+        return wnet_place_result(st->body, st->place, &st->lat, &st->lon,
+                                 st->name, sizeof st->name);
+    }
+    return fl_search_result(st->body, &st->lat, &st->lon, st->name,
+                            sizeof st->name);
+}
+
 /**
  * @brief Start the place search or, once the place is known, the aircraft
- *        list. The services receive the place rounded to 0.01 degree.
- *        Return zero if the request cannot start.
+ *        list. The services of the aircraft and the rain receive the place
+ *        rounded to 0.01 degree. Return zero if the request cannot start.
  */
 static int fl_start(fl_app_t *st, int64_t now_us)
 {
@@ -265,7 +310,7 @@ static int fl_start(fl_app_t *st, int64_t now_us)
     st->body_len = 0u;
     if (!st->have_geo) {
         st->ask = FL_ASK_PLACE;
-        return wnet_place_url(url, sizeof url, st->place) &&
+        return fl_place_url(st, url, sizeof url) &&
                wnet_fetch_start(&st->core.fetch, url);
     }
     st->ask = FL_ASK_AIRCRAFT;
@@ -311,13 +356,18 @@ static void fl_done(fl_app_t *st, int ok, unsigned status, int64_t now_us)
 
     if (st->ask == FL_ASK_PLACE) {
         st->body[st->body_len] = '\0';
-        if (ok && wnet_place_result(st->body, st->place, &st->lat, &st->lon,
-                                    st->name, sizeof st->name)) {
+        if (ok && fl_place_result(st)) {
             st->have_geo = 1u;
             st->not_found = 0u;
             memcpy(st->geo_for, st->place, sizeof st->geo_for);
             fl_save(st);
             wnet_sched_now(&c->sched, now_us);
+        } else if (st->kind == FL_PLACE_CODE) {
+            /* A search without a result replies with an empty list. */
+            st->not_found = (uint8_t)(ok && st->body[0] == '[');
+            st->answered = (uint8_t)(st->not_found ||
+                                     (status >= 400u && status < 500u));
+            wnet_sched_failed(&c->sched, now_us, 900u);
         } else {
             st->not_found = (uint8_t)ok;
             wnet_sched_failed(&c->sched, now_us, 900u);
@@ -859,8 +909,6 @@ static void fl_draw_legend(tiku_surface_t *s, const fl_app_t *st,
     int y = l->rain.y + FL_NOTE_H + 2;
     char text[48];
 
-    wsdk_text(s, sf, l->ranges.x, l->ranges.y - FL_NOTE_H - 2, "Range, nm",
-              quiet);
     wsdk_text(s, sf, l->heights.x, l->heights.y, "Altitude", quiet);
     for (int i = 0; i < 4; i++) {
         int x = l->heights.x + i % 2 * (l->heights.w / 2);
@@ -884,6 +932,40 @@ static void fl_draw_legend(tiku_surface_t *s, const fl_app_t *st,
     wsdk_text(s, sf, l->sources.x, l->sources.y, text, quiet);
     wsdk_text(s, sf, l->sources.x, l->sources.y + FL_NOTE_H,
               "Rain: RainViewer", quiet);
+    wsdk_text(s, sf, l->sources.x, l->sources.y + 2 * FL_NOTE_H,
+              fl_place_credit(st), quiet);
+}
+
+/** @brief Return whether a zoom button leads to another range: the first to
+ *         a closer one, the second to a farther one. */
+static int fl_can_zoom(const fl_app_t *st, int button)
+{
+    return button == 0 ? st->range > 0u : st->range + 1u < FL_RANGES;
+}
+
+/** @brief Draw the range between its two buttons. */
+static void fl_draw_zoom(tiku_surface_t *s, const fl_app_t *st,
+                         const fl_layout_t *l)
+{
+    const tiku_font_t *sf = wsdk_small_font();
+    const tiku_font_t *bold = tiku_font_bold();
+    const char *nm = fl_ring_label[st->range][1];
+    int mid = l->range.x + l->range.w / 2;
+
+    for (int i = 0; i < 2; i++) {
+        tiku_rect_t r = l->zoom[i];
+        int on = fl_can_zoom(st, i), cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+        tiku_rgb_t ink = on ? TIKU_C_TEXT : tiku_dim(TIKU_C_TEXT, TIKU_C_PANEL);
+
+        tiku_ui_button(s, r, "", !on ? TIKU_S_DISABLED
+                                 : st->pressed == i ? TIKU_S_PRESSED : 0u);
+        tiku_fill(s, (tiku_rect_t){ cx - 6, cy - 1, 13, 2 }, ink);
+        if (i == 0) tiku_fill(s, (tiku_rect_t){ cx - 1, cy - 7, 2, 13 }, ink);
+    }
+    wsdk_text(s, sf, mid - tiku_text_width(sf, "Zoom") / 2, l->range.y + 3,
+              "Zoom", tiku_dim(TIKU_C_TEXT, TIKU_C_DOC));
+    wsdk_text(s, bold, mid - tiku_text_width(bold, nm) / 2, l->range.y + 19, nm,
+              TIKU_C_TEXT);
 }
 
 /** @brief Draw the map and the column beside it. */
@@ -898,17 +980,13 @@ static void fl_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     const fl_air_t *described = chosen ? chosen : count ? marks[0].air : NULL;
     tiku_rect_t used[FL_FIXED + FL_NAMES];
     tiku_rgb_t accent = wsdk_color(TIKU_RGB(0x0e, 0x74, 0x90));
-    const char *caption = st->source == FL_SRC_BAD ? "Unknown source"
-                        : st->not_found ? "Place not found"
-                        : st->limited ? "Request limit reached"
-                        : st->name[0] ? st->name : st->place;
     char badge[12];
 
     (void)id;
     snprintf(badge, sizeof badge, "%u%s", count,
              fl_table_short(t, fl_reach(st)) ? "+" : "");
     wnet_paint_frame(s, &l.frame, (tiku_rect_t){ 0, 0, s->w, s->h }, "Flights",
-                     st->have_air ? badge : NULL, accent, caption,
+                     st->have_air ? badge : NULL, accent, fl_caption(st),
                      st->core.status, st->core.sync_pressed);
     tiku_clip_set(s, l.map);
     fl_draw_map(s, st, &l, accent, used);
@@ -927,8 +1005,7 @@ static void fl_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     tiku_clip_reset(s);
     tiku_frame(s, l.map, tiku_rgb_mix(TIKU_C_DOC, accent, 110u));
     fl_draw_legend(s, st, &l);
-    tiku_ui_segmented(s, l.ranges, fl_range_label, FL_RANGES, st->range,
-                      st->pressed, 0u);
+    fl_draw_zoom(s, st, &l);
 
     if (described) {
         fl_mark_t m = fl_mark(st, &l, described);
@@ -951,7 +1028,6 @@ static void fl_paint(void *ctx, uint32_t id, tiku_surface_t *s)
  */
 static void fl_set_range(fl_app_t *st, unsigned range)
 {
-    if (range == st->range) return;
     st->range = (uint8_t)range;
     fl_save(st);
     if (st->have_air && fl_need_nm(st) > st->loaded_nm && !st->limited &&
@@ -981,6 +1057,15 @@ static void fl_choose(fl_app_t *st, const fl_layout_t *l, int x, int y)
     }
 }
 
+/** @brief Return the zoom button at a position that can be used, or -1. */
+static int fl_zoom_hit(const fl_app_t *st, const fl_layout_t *l, int x, int y)
+{
+    for (int i = 0; i < 2; i++) {
+        if (wsdk_pt_in(l->zoom[i], x, y) && fl_can_zoom(st, i)) return i;
+    }
+    return -1;
+}
+
 /** @brief Act on a press released where it began. */
 static int fl_event(void *state, const tiku_event_t *ev)
 {
@@ -989,18 +1074,18 @@ static int fl_event(void *state, const tiku_event_t *ev)
 
     if (wsdk_common_event(&st->core.win, ev)) return 1;
     if (wnet_sync_event(&l.frame, ev, &st->core.sync_pressed, &st->core.win)) {
+        st->answered = 0u;
         wnet_sched_now(&st->core.sched, st->core.last_poll_us);
     }
     if (ev->type == TIKU_EVENT_POINTER_DOWN && ev->button == 1u) {
-        st->pressed = (int8_t)tiku_ui_segmented_hit(l.ranges, FL_RANGES, ev->x,
-                                                    ev->y);
+        st->pressed = (int8_t)fl_zoom_hit(st, &l, ev->x, ev->y);
         st->map_pressed = (uint8_t)wsdk_pt_in(l.map, ev->x, ev->y);
         if (st->pressed >= 0) wsdk_redraw(&st->core.win);
     } else if (ev->type == TIKU_EVENT_POINTER_UP) {
         if (st->pressed >= 0) {
-            if (tiku_ui_segmented_hit(l.ranges, FL_RANGES, ev->x, ev->y) ==
-                st->pressed) {
-                fl_set_range(st, (unsigned)st->pressed);
+            if (fl_zoom_hit(st, &l, ev->x, ev->y) == st->pressed) {
+                fl_set_range(st, st->pressed == 0 ? st->range - 1u
+                                                  : st->range + 1u);
             }
             st->pressed = -1;
             wsdk_redraw(&st->core.win);
@@ -1062,6 +1147,7 @@ static void fl_request(fl_app_t *st, int64_t now_us)
 {
     wnet_core_t *c = &st->core;
 
+    if (!st->have_geo && (st->kind == FL_PLACE_BARE || st->answered)) return;
     if (st->source != FL_SRC_BAD && wnet_sched_due(&c->sched, now_us) &&
         WNET_UNITS(now_us) - st->started >= FL_GAP) {
         if (!fl_start(st, now_us)) {

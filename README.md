@@ -57,7 +57,7 @@ its file under `/data/ts/`, which Settings edits.
 | Widget | Setting | Service |
 | --- | --- | --- |
 | Air & UV | `place`: a name, or `latitude,longitude` in degrees | Open-Meteo geocoding, air quality and forecast |
-| Flights | `place`: as for Air & UV, then optionally `;` and a source | Open-Meteo geocoding, RainViewer, and adsb.lol, adsb.fi or a receiver |
+| Flights | `place`: as for Air & UV, or a postcode and its country, then optionally `;` and a source | Open-Meteo geocoding or Nominatim, RainViewer, and adsb.lol, adsb.fi or a receiver |
 | Papers | `cats`: up to four arXiv categories | arXiv query interface |
 | Podcast | `url`: the address of an RSS feed | that feed |
 | Quakes | `feed`: the name of a summary feed, such as `4.5_day` | US Geological Survey earthquake feeds |
@@ -83,8 +83,9 @@ uncompressed reply and gives a request 20 s.
 
 Flights is a map of the airborne aircraft around a place, with north up. The
 place is at the centre of the largest ring, whose radius is the chosen range:
-10, 25, 50 or 100 nautical miles. The map is wider than the ring and shows
-the aircraft out to its edges. Marks point along the reported track and move
+2, 5, 10, 25, 50 or 100 nautical miles. The buttons + and - choose a closer
+and a farther one. The map is wider than the ring and shows the aircraft out
+to its edges. Marks point along the reported track and move
 between refreshes at the reported speed, for at most 300 s. A mark's colour
 gives the altitude; the squawk codes 7500, 7600 and 7700 are red. The Mono
 theme has four greys for the altitude, darkest below 5,000 feet, and does
@@ -97,6 +98,32 @@ and 45 dBZ. The line above their key gives the age of the frame; a frame is
 drawn for an hour after its time. RainViewer needs no key and offers its
 interface for personal and educational use. The widget requests no image for
 a place more than 80 degrees north or south.
+
+The place is one of
+
+| `place` | Search | Range at first |
+| --- | --- | --- |
+| `Singapore` | the name, with [Open-Meteo](https://open-meteo.com/) | 50 nautical miles |
+| `110037, India` | the postcode, with [Nominatim](https://nominatim.org/) | 5 nautical miles |
+| `1.3521, 103.8198` | none | 50 nautical miles |
+
+A postcode needs its country, as a name or a two-letter code: `TW6 1EW, UK`.
+The text before the first comma is a postcode if it has a digit, at most ten
+characters and no word of three letters. The search receives the postcode and
+the country as they were entered, and the widget keeps the result in its
+settings file.
+
+The public Nominatim service runs on donated servers, and its
+[usage policy](https://operations.osmfoundation.org/policies/nominatim/)
+applies to every device that uses it. The widget searches once for a
+postcode. After a reply without a result, or a refusal, it searches again
+when Sync is pressed or the setting changes. After an error of the server or
+the network it waits 1 to 16 minutes. The last line at the right
+credits [OpenStreetMap](https://www.openstreetmap.org/copyright), whose data
+is under the ODbL 1.0. A second `;` in the setting gives the address of
+another Nominatim service: `110037, India;; https://192.0.2.10/search`.
+
+The part after the first `;` chooses the source of the aircraft:
 
 | `place` | Source | Refresh |
 | --- | --- | --- |

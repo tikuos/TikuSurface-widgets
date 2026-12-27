@@ -21,6 +21,7 @@
 /* INCLUDES                                                                  */
 /*---------------------------------------------------------------------------*/
 
+#include "flights_map.h"
 #include "flights_rain.h"
 #include "tiku_image.h"
 #include "widget_net.h"
@@ -30,16 +31,18 @@
 /*---------------------------------------------------------------------------*/
 
 #define FL_ROWS          256u     /**< Aircraft kept from one reply */
-#define FL_RANGES        6
+#define FL_RANGES        7
 #define FL_BODY_CAP      2048u    /**< Bytes kept of a place search reply */
 #define FL_NM_PER_DEG    60.0f    /**< Nautical miles per degree of latitude */
-#define FL_PNG_CAP       131072u  /**< Largest rain image accepted, in bytes */
+#define FL_PNG_CAP       131072u  /**< Largest image accepted, in bytes */
 #define FL_RAIN_OLD      3420u    /**< Units after which a frame is not drawn */
 
 /** @brief Longest time, in seconds, that a position is advanced. */
 #define FL_COAST_S       300.0f
 /** @brief Search for postcodes, if the setting names no other. */
 #define FL_SEARCH        "https://nominatim.openstreetmap.org/search"
+/** @brief Server of the map's tiles, if the setting names no other. */
+#define FL_TILES         "https://tile.openstreetmap.org"
 
 /** @brief Fields that an aircraft's report carried. */
 #define FL_HAS_LAT       0x01u
@@ -74,7 +77,8 @@ typedef enum {
     FL_ASK_PLACE = 0,
     FL_ASK_AIRCRAFT,
     FL_ASK_FRAME,     /**< The index of the rain radar */
-    FL_ASK_RAIN       /**< The image of one radar frame */
+    FL_ASK_RAIN,      /**< The image of one radar frame */
+    FL_ASK_TILE       /**< One tile of the map */
 } fl_ask_t;
 
 /** @brief One aircraft, placed in nautical miles from the centre. */
@@ -121,6 +125,13 @@ typedef struct {
     uint8_t     bad;          /**< The nesting is not that of JSON */
 } fl_reader_t;
 
+/** @brief A finished view, packed by fl_map_pack(). */
+typedef struct {
+    uint8_t *bytes;       /**< NULL if there is none */
+    uint32_t len;
+    uint32_t made;        /**< Time of its last tile, in seconds since 1970 */
+} fl_packed_t;
+
 /** @brief State of the widget's window. */
 typedef struct {
     wnet_core_t core;
@@ -130,6 +141,7 @@ typedef struct {
     char        name[48];      /**< Name shown for the coordinates */
     char        url[128];      /**< Address of the receiver, for FL_SRC_URL */
     char        search[128];   /**< Address of the postcode search */
+    char        tiles[128];    /**< Address of the tiles, empty for no map */
     uint8_t     source;        /**< fl_source_t */
     uint8_t     kind;          /**< fl_place_t */
     uint8_t     have_geo;
@@ -167,10 +179,21 @@ typedef struct {
     uint8_t    *png;           /**< Body of the image request, or NULL */
     size_t      png_len;
     fl_rain_t   rain;
-    tiku_image_t ground;       /**< Map with the rain, at the map's size */
-    uint32_t    ground_key;    /**< Digest of what the ground was drawn from */
     uint32_t    rain_serial;   /**< Images converted since the window opened */
-    uint32_t    wet;           /**< Pixels of the ground that show rain */
+    uint32_t    rain_key;      /**< Digest of the image and range in the view */
+    uint32_t    wet;           /**< Pixels of the view that show rain */
+
+    wnet_sched_t map_sched;
+    fl_view_t   view;
+    float       view_lon;
+    uint8_t     view_range;    /**< Range of the view, FL_RANGES for none */
+    uint8_t     map_some;      /**< Part of the view has a map */
+    uint8_t     map_ready;     /**< No tile is to be requested */
+    uint8_t     map_refused;   /**< The server refused; Sync asks again */
+    uint32_t    tiles_done;    /**< Bits of the tiles sampled */
+    int         tile;          /**< Number of the tile requested */
+    fl_packed_t packed[FL_RANGES];
+    uint8_t     map[FL_MAP_W * FL_MAP_H];  /**< FL_MAP_* of each pixel */
 } fl_app_t;
 
 /*---------------------------------------------------------------------------*/
@@ -496,31 +519,49 @@ static inline int fl_is_url(const char *s)
     return strncmp(s, "http://", 7u) == 0 || strncmp(s, "https://", 8u) == 0;
 }
 
-/**
- * @brief Split "place", "place; source" or "place; source; search" into its
- *        parts. The source is "adsb.lol", "adsb.fi" or the address of a
- *        receiver's aircraft.json, which is copied to @p url. The search is
- *        the address of a Nominatim service, FL_SEARCH if it is left out.
- */
-static inline fl_source_t fl_split_setting(const char *setting, char *place,
-                                           size_t place_cap, char *url,
-                                           size_t url_cap, char *search,
-                                           size_t search_cap)
+/** @brief Copy one of the parts between semicolons, empty if there is none. */
+static inline void fl_part(const char *setting, int number, char *out,
+                           size_t cap)
 {
-    const char *end = setting + strlen(setting);
-    const char *semi = strchr(setting, ';');
-    const char *second = semi ? strchr(semi + 1, ';') : NULL;
+    const char *end = strchr(setting, ';');
 
-    fl_trim(place, place_cap, setting, semi ? semi : end);
-    url[0] = search[0] = '\0';
-    if (second) fl_trim(search, search_cap, second + 1, end);
-    if (search[0] == '\0') wsdk_copy(search, search_cap, FL_SEARCH);
-    if (!fl_is_url(search)) return FL_SRC_BAD;
-    if (!semi) return FL_SRC_LOL;
-    fl_trim(url, url_cap, semi + 1, second ? second : end);
-    if (url[0] == '\0' || strcmp(url, "adsb.lol") == 0) return FL_SRC_LOL;
-    if (strcmp(url, "adsb.fi") == 0) return FL_SRC_FI;
-    return fl_is_url(url) ? FL_SRC_URL : FL_SRC_BAD;
+    for (; number > 0 && end; number--) {
+        setting = end + 1;
+        end = strchr(setting, ';');
+    }
+    out[0] = '\0';
+    if (number == 0) {
+        fl_trim(out, cap, setting, end ? end : setting + strlen(setting));
+    }
+}
+
+/**
+ * @brief Split "place; source; search; map" into the state's fields. The last
+ *        three may be left out.
+ *
+ * The source is "adsb.lol", "adsb.fi" or the address of an aircraft.json, the
+ * search the address of a Nominatim service and the map that of a tile server
+ * or "off". A part that is none of these makes the source FL_SRC_BAD.
+ */
+static inline void fl_split_setting(fl_app_t *st)
+{
+    fl_part(st->setting, 0, st->place, sizeof st->place);
+    fl_part(st->setting, 1, st->url, sizeof st->url);
+    fl_part(st->setting, 2, st->search, sizeof st->search);
+    fl_part(st->setting, 3, st->tiles, sizeof st->tiles);
+    if (!st->search[0]) wsdk_copy(st->search, sizeof st->search, FL_SEARCH);
+    if (!st->tiles[0]) wsdk_copy(st->tiles, sizeof st->tiles, FL_TILES);
+    if (strcmp(st->tiles, "off") == 0) st->tiles[0] = '\0';
+    if (!st->url[0] || strcmp(st->url, "adsb.lol") == 0) {
+        st->source = FL_SRC_LOL;
+    } else if (strcmp(st->url, "adsb.fi") == 0) {
+        st->source = FL_SRC_FI;
+    } else {
+        st->source = fl_is_url(st->url) ? FL_SRC_URL : FL_SRC_BAD;
+    }
+    if (!fl_is_url(st->search) || (st->tiles[0] && !fl_is_url(st->tiles))) {
+        st->source = FL_SRC_BAD;
+    }
 }
 
 /*---------------------------------------------------------------------------*/
@@ -621,6 +662,12 @@ static inline int fl_search_result(const char *body, float *lat, float *lon,
 /* RAIN STATE                                                                */
 /*---------------------------------------------------------------------------*/
 
+/** @brief Return whether the view shown has a map, or a part of one. */
+static inline int fl_map_drawn(const fl_app_t *st)
+{
+    return st->have_geo && st->map_some && st->view_range == st->range;
+}
+
 /** @brief Return whether the levels read belong to a frame that is drawn. */
 static inline int fl_rain_drawn(const fl_app_t *st)
 {
@@ -632,12 +679,15 @@ static inline int fl_rain_drawn(const fl_app_t *st)
 /** @brief Return the place's name, or why it has no aircraft. */
 static inline const char *fl_caption(const fl_app_t *st)
 {
-    if (st->source == FL_SRC_BAD) return "Unknown source or search";
+    if (st->source == FL_SRC_BAD) return "Unknown source, search or map";
     if (!st->have_geo) {
         if (st->kind == FL_PLACE_BARE) {
             return "Add the country after the postcode";
         }
-        if (st->not_found) return "Place not found";
+        if (st->not_found) {
+            return st->kind == FL_PLACE_CODE ? "Postcode or country not found"
+                                             : "Place not found";
+        }
         if (st->answered) return "Postcode search refused";
     }
     if (st->limited) return "Request limit reached";

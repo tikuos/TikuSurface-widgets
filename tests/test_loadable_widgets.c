@@ -25,10 +25,12 @@
 #include "tiku_gfx.h"
 #include "tiku_iconpaint.h"
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 /*---------------------------------------------------------------------------*/
@@ -670,18 +672,158 @@ typedef struct {
     int         rain_now;    /**< The open request is RainViewer's */
     int         rain_early;  /**< RainViewer's request came before any other */
     char        rain_url[320];
+    int         tiles;       /**< Serve map tiles, MOCK_TILE_* */
+    int         tile_tries;  /**< Requests for a tile, served or not */
+    int         tile_status; /**< Status code of a tile, 200 when zero */
+    int         tile_lose;   /**< Tile requests to replace */
+    int         tile_now;    /**< The open request is for a tile */
+    int         tile_early;  /**< A tile came before any other request */
+    char        tile_url[320];
+    char        tile_first[320];
 } mock_http_t;
 
+/** @brief Tiles that the mock server has. */
+enum {
+    MOCK_TILE_NONE,   /**< No request can start */
+    MOCK_TILE_CELLS,  /**< Squares by longitude and latitude */
+    MOCK_TILE_OTHER,  /**< The same squares in other colours */
+    MOCK_TILE_NOISE,  /**< Colours without order */
+    MOCK_TILE_BROKEN  /**< No image */
+};
+
 static mock_http_t mhttp;
+
+/** @brief Colours of the map that are drawn, in the order of flights_map.h. */
+static const uint32_t cell_rgb[8] = {
+    0x888484u, 0xdd9993u, 0xadc7a4u, 0xabd1ddu,
+    0xc9d4bdu, 0xecc7a6u, 0xdadcd4u, 0xefede5u
+};
+
+/**
+ * @brief Return which of eight colours the mock world has at a position, in
+ *        squares of 24 tile pixels of longitude. @p edge receives the
+ *        distance to the nearest side, in parts of a square.
+ */
+static unsigned cell_at(double lon, double lat, int zoom, double *edge)
+{
+    double side = 360.0 / (256.0 * (double)(1 << zoom)) * 24.0;
+    double x, y, dx, dy;
+
+    while (lon >= 180.0) lon -= 360.0;
+    while (lon < -180.0) lon += 360.0;
+    x = (lon + 180.0) / side;
+    y = (lat + 90.0) / side;
+    dx = x - floor(x);
+    dy = y - floor(y);
+    dx = dx < 1.0 - dx ? dx : 1.0 - dx;
+    dy = dy < 1.0 - dy ? dy : 1.0 - dy;
+    if (edge) *edge = dx < dy ? dx : dy;
+    if (edge && lon + 180.0 < side) *edge = 0.0;
+    if (edge && 180.0 - lon < side) *edge = 0.0;
+    return (unsigned)(((long long)floor(x) * 5 + (long long)floor(y) * 3) & 7);
+}
+
+/** @brief Draw the tile of the mock world with this number. */
+static void mock_tile(int kind, int zoom, long tx, long ty, uint32_t *px)
+{
+    double size = 256.0 * (double)(1 << zoom);
+    unsigned column[256];
+
+    for (int x = 0; x < 256; x++) {
+        double lon = ((double)(tx * 256 + x) + 0.5) / size * 360.0 - 180.0;
+        column[x] = cell_at(lon, -90.0, zoom, NULL);
+    }
+    for (int y = 0; y < 256; y++) {
+        double up = 1.0 - 2.0 * ((double)(ty * 256 + y) + 0.5) / size;
+        double lat = atan(sinh(up * 3.14159265358979)) * 57.2957795130823;
+        unsigned row = cell_at(-180.0, lat, zoom, NULL);
+
+        for (int x = 0; x < 256; x++) {
+            unsigned c = column[x] + row;
+
+            if (kind == MOCK_TILE_OTHER) c += 3u;
+            /* Blocks of 3 pixels, so that some colours outlast sampling. */
+            if (kind == MOCK_TILE_NOISE) {
+                uint32_t h = (uint32_t)(((ty * 86 + y / 3) * 73856093L) ^
+                                        ((tx * 86 + x / 3) * 19349663L));
+                h ^= h >> 13;
+                h *= 0x5bd1e995u;
+                c = h ^ h >> 15;
+            }
+            px[y * 256 + x] = 0xff000000u | cell_rgb[c & 7u];
+        }
+    }
+}
+
+/** @brief Encode a square image as a PNG and return the count of bytes. */
+static size_t png_file(const uint32_t *px, int side, void *out, size_t cap)
+{
+    FILE *f = fmemopen(out, cap, "wb");
+    long len;
+
+    CHECK(f != NULL && tiku_png_write_stream(f, px, side, side, 0) == 0);
+    len = ftell(f);
+    CHECK(fclose(f) == 0 && len > 0 && (size_t)len < cap);
+    return (size_t)len;
+}
+
+/**
+ * @brief Return the PNG of the tile that an address names, or NULL if it
+ *        names none.
+ */
+static const char *mock_tile_png(const char *url, size_t *len)
+{
+    static struct {
+        char          url[96];
+        int           kind;
+        size_t        len;
+        unsigned char png[FL_PNG_CAP];
+    } kept[48];
+    static uint32_t px[256 * 256];
+    static unsigned turn;
+    const char *at = strstr(url, "//");
+    int zoom, end = 0;
+    long x, y;
+
+    at = at ? strchr(at + 2, '/') : NULL;
+    if (at && strncmp(at, "/tiles/", 7u) == 0) at += 6;
+    if (!at || sscanf(at, "/%d/%ld/%ld.png%n", &zoom, &x, &y, &end) != 3 ||
+        end == 0 || at[end] != '\0') {
+        return NULL;
+    }
+    CHECK(zoom >= 1 && zoom <= 19 && x >= 0 && x < 1L << zoom && y >= 0 &&
+          y < 1L << zoom);
+    if (mhttp.tiles == MOCK_TILE_BROKEN) {
+        *len = 6u;
+        return "<html>";
+    }
+    for (unsigned i = 0u; i < 48u; i++) {
+        if (kept[i].kind == mhttp.tiles && strcmp(kept[i].url, at) == 0) {
+            *len = kept[i].len;
+            return (const char *)kept[i].png;
+        }
+    }
+    turn = (turn + 1u) % 48u;
+    kept[turn].kind = mhttp.tiles;
+    snprintf(kept[turn].url, sizeof kept[turn].url, "%s", at);
+    mock_tile(mhttp.tiles, zoom, x, y, px);
+    kept[turn].len = png_file(px, 256, kept[turn].png, sizeof kept[turn].png);
+    *len = kept[turn].len;
+    return (const char *)kept[turn].png;
+}
 
 /** @brief Select the recorded response for a widget request. */
 static uint32_t mock_http_begin(const char *url, int stream)
 {
     const char *payload = NULL;
     size_t len = 0u;
-    int rain = 0;
+    int rain = 0, tile = 0;
 
     if (!url) return 0u;
+    if (strstr(url, "tile.") && strstr(url, ".png")) {
+        mhttp.tile_tries++;
+        tile = 1;
+    }
     if (strstr(url, "/search?format=jsonv2&") && mhttp.search) {
         payload = mhttp.search;
         mhttp.searches++;
@@ -721,9 +863,18 @@ static uint32_t mock_http_begin(const char *url, int stream)
         len = mhttp.rain_body ? mhttp.rain_len : sizeof mock_rain_png;
         rain = 1;
     }
+    else if (tile && mhttp.tiles != MOCK_TILE_NONE) {
+        payload = mock_tile_png(url, &len);
+        CHECK(payload != NULL);
+        if (!payload) return 0u;
+        snprintf(mhttp.tile_url, sizeof mhttp.tile_url, "%s", url);
+        if (mhttp.tile_first[0] == '\0') {
+            snprintf(mhttp.tile_first, sizeof mhttp.tile_first, "%s", url);
+        }
+    }
     else return 0u;
     if (rain) snprintf(mhttp.rain_url, sizeof mhttp.rain_url, "%s", url);
-    else snprintf(mhttp.last_url, sizeof mhttp.last_url, "%s", url);
+    else if (!tile) snprintf(mhttp.last_url, sizeof mhttp.last_url, "%s", url);
 
     mhttp.id++;
     mhttp.body = payload;
@@ -732,6 +883,15 @@ static uint32_t mock_http_begin(const char *url, int stream)
     mhttp.stream = stream;
     mhttp.active = 1;
     mhttp.rain_now = rain;
+    mhttp.tile_now = tile;
+    if (tile) {
+        if (mhttp.reqs_seen == 0) mhttp.tile_early = 1;
+        if (mhttp.tile_lose > 0) {
+            mhttp.tile_lose--;
+            mhttp.active = 0;
+        }
+        return mhttp.id;
+    }
     if (rain) {
         mhttp.rain_seen++;
         if (mhttp.reqs_seen == 0) mhttp.rain_early = 1;
@@ -789,6 +949,9 @@ void tiku_app_http_poll(uint32_t id, tiku_app_http_status_t *out)
     }
     out->req_id = id;
     out->status_code = mhttp.rain_now ? (mhttp.rain_off ? 503u : 200u)
+                     : mhttp.tile_now && mhttp.tile_status
+                         ? (uint16_t)mhttp.tile_status
+                     : mhttp.tile_now ? 200u
                      : mhttp.status ? (uint16_t)mhttp.status : 200u;
     out->body_len = (uint32_t)mhttp.len;
     out->avail_bytes = (uint32_t)(mhttp.len - mhttp.off);
@@ -1786,11 +1949,21 @@ static void test_flights_reader(void)
     }
 }
 
-/** @brief Split a setting into buffers of the widget's sizes. */
+static char split_tiles[128];   /**< Map of the last setting split */
+
+/** @brief Split a setting, and copy the parts that a test compares. */
 static fl_source_t split(const char *setting, char place[48], char url[128],
                          char search[128])
 {
-    return fl_split_setting(setting, place, 48u, url, 128u, search, 128u);
+    static fl_app_t st;
+
+    snprintf(st.setting, sizeof st.setting, "%s", setting);
+    fl_split_setting(&st);
+    memcpy(place, st.place, 48u);
+    memcpy(url, st.url, 128u);
+    memcpy(search, st.search, 128u);
+    memcpy(split_tiles, st.tiles, sizeof split_tiles);
+    return (fl_source_t)st.source;
 }
 
 /** @brief Distances, compass points, projection and movement. */
@@ -1858,6 +2031,14 @@ static void test_flights_geometry(void)
     CHECK(split("1,2; adsb.fi; ", place, url, search) == FL_SRC_FI);
     CHECK(strcmp(search, FL_SEARCH) == 0);
     CHECK(split("1,2; adsb.fi; h/s", place, url, search) == FL_SRC_BAD);
+    CHECK(strcmp(split_tiles, FL_TILES) == 0);
+    CHECK(split("1,2;;; off", place, url, search) == FL_SRC_LOL);
+    CHECK(split_tiles[0] == '\0' && strcmp(search, FL_SEARCH) == 0);
+    CHECK(split("1,2; adsb.fi; http://h/s ; https://t/x ", place, url,
+                search) == FL_SRC_FI);
+    CHECK(strcmp(split_tiles, "https://t/x") == 0);
+    CHECK(strcmp(search, "http://h/s") == 0);
+    CHECK(split("1,2;;;on", place, url, search) == FL_SRC_BAD);
 }
 
 /** @brief Postcodes in the setting, their search and its reply. */
@@ -1941,27 +2122,39 @@ static void test_flights_postcodes(void)
     }
 }
 
-/** @brief Start the widget with a setting and run its first refresh. */
-static fl_app_t *start_flights(const char *store, w_host_t *hc,
+/** @brief Start the widget with a setting. */
+static fl_app_t *open_flights(const char *store, w_host_t *hc,
                                tiku_app_services_t *svcs, int *t)
 {
     void *state = NULL;
 
+    int tiles = mhttp.tiles;
+
     memset(&mhttp, 0, sizeof mhttp);
+    mhttp.tiles = tiles;
     write_store("/data/ts/flights", store);
     init_host(hc, svcs);
     CHECK(widget_flights_app.start(&state, svcs) == 0);
     CHECK(state != NULL);
     *t = 0;
-    run_ticks(&widget_flights_app, state, t, 200);
     return state;
+}
+
+/** @brief Start the widget with a setting and run its first refresh. */
+static fl_app_t *start_flights(const char *store, w_host_t *hc,
+                               tiku_app_services_t *svcs, int *t)
+{
+    fl_app_t *w = open_flights(store, hc, svcs, t);
+
+    run_ticks(&widget_flights_app, w, t, 200);
+    return w;
 }
 
 /** @brief Tap the map at a position given in nautical miles. */
 static void tap_map(fl_app_t *w, float east, float north)
 {
-    static const float nm[FL_RANGES] = { 2.0f, 5.0f, 10.0f, 25.0f, 50.0f,
-                                         100.0f };
+    static const float nm[FL_RANGES] = { 1.0f, 2.0f, 5.0f, 10.0f, 25.0f,
+                                         50.0f, 100.0f };
     float scale = 144.0f / nm[w->range];
 
     send_click(&widget_flights_app, w, 207 + (int)(east * scale),
@@ -2039,18 +2232,18 @@ static void test_flights(const char *preview_dir)
 
     /* A smaller range is a part of the loaded one. A larger range is
      * requested at once, and the range is saved. */
-    tap_range(w, 3u);
+    tap_range(w, 4u);
     run_ticks(app, w, &t, 60);
-    CHECK(w->range == 3u && mhttp.reqs_seen == 2);
+    CHECK(w->range == 4u && mhttp.reqs_seen == 2);
     read_store("/data/ts/flights", store, sizeof store);
     CHECK(strstr(store, "place=10.004,20.004\nrange=25\n") != NULL);
-    tap_range(w, 5u);
+    tap_range(w, 6u);
     run_ticks(app, w, &t, 60);
-    CHECK(w->range == 5u && mhttp.reqs_seen == 3);
+    CHECK(w->range == 6u && mhttp.reqs_seen == 3);
     CHECK(strstr(mhttp.last_url, "/10.00/20.00/193") != NULL);
 
     /* A larger range tapped while a request is open is requested next. */
-    tap_range(w, 2u);
+    tap_range(w, 3u);
     click_sync(app, w, &hc);
     run_ticks(app, w, &t, 12);
     CHECK(w->core.fetch.id == 0u && mhttp.reqs_seen == 4);
@@ -2060,7 +2253,7 @@ static void test_flights(const char *preview_dir)
     app->tick(w, (int64_t)++t * 200000LL);
     CHECK(w->core.fetch.id != 0u && mhttp.reqs_seen == 5);
     CHECK(strstr(mhttp.last_url, "/10.00/20.00/43") != NULL);
-    tap_range(w, 4u);
+    tap_range(w, 5u);
     run_ticks(app, w, &t, 60);
     CHECK(mhttp.reqs_seen == 6 && w->loaded_nm == 110);
 
@@ -2079,10 +2272,10 @@ static void test_flights(const char *preview_dir)
     CHECK(mhttp.reqs_seen == 8 && w->limited && w->table[w->live].count == 4u);
     mhttp.status = 0;
     CHECK(near_to((float)ticks_to_due(w, t), 4719.0f, 25.0f));
-    tap_range(w, 5u);
+    tap_range(w, 6u);
     run_ticks(app, w, &t, 20);
-    CHECK(w->range == 5u && mhttp.reqs_seen == 8);
-    tap_range(w, 4u);
+    CHECK(w->range == 6u && mhttp.reqs_seen == 8);
+    tap_range(w, 5u);
     run_ticks(app, w, &t, ticks_to_due(w, t) - 102);
     CHECK(mhttp.reqs_seen == 8);
 
@@ -2163,12 +2356,12 @@ static tiku_rgb_t rain_swatch(const w_host_t *hc, int strength)
  */
 static void test_flights_drawing(const char *preview_dir)
 {
-    /* CROWDED is 10 pixels left of the centre and 137 below it, beside the
+    /* CROWDED is 49 pixels left of the centre and 137 below it, beside the
      * label of the outer ring; SECOND is 60 right of it and 82 below;
      * OUTSIDE is 192 right of it, three past the last column of the map. */
     static const char corner[] =
         "{\"ac\":[{\"hex\":\"dd0001\",\"flight\":\"CROWDED\","
-        "\"lat\":9.2072,\"lon\":19.9413},"
+        "\"lat\":9.2072,\"lon\":19.7124},"
         "{\"hex\":\"dd0002\",\"flight\":\"SECOND\","
         "\"lat\":9.5255,\"lon\":20.3523},"
         "{\"hex\":\"dd0003\",\"flight\":\"OUTSIDE\","
@@ -2181,7 +2374,8 @@ static void test_flights_drawing(const char *preview_dir)
     tiku_rect_t label;
     int t;
 
-    label = (tiku_rect_t){ 210, 221 + 144 - sf->height,
+    label = (tiku_rect_t){ 204 - tiku_text_width(sf, "50 nm"),
+                           221 + 144 - sf->height,
                            tiku_text_width(sf, "50 nm"), sf->height };
     none = start_flights("place=10,20\n", &blank, &blank_svcs, &t);
     mhttp.aircraft = "{\"ac\":[]}";
@@ -2194,16 +2388,16 @@ static void test_flights_drawing(const char *preview_dir)
     click_sync(app, w, &hc);
     run_ticks(app, w, &t, 20);
     CHECK(w->table[w->live].count == 3u);
-    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 193, 354, 9, 9 }));
+    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 154, 354, 9, 9 }));
     CHECK(same_pixels(&hc.surf, &blank.surf, label));
 
     /* SECOND is nearer, so the ring is around it until CROWDED is tapped.
      * The top of a ring is nine pixels above its mark. */
-    CHECK(same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 197, 349, 1, 1 }));
+    CHECK(same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 158, 349, 1, 1 }));
     CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 267, 294, 1, 1 }));
-    send_click(app, w, 199, 360);
+    send_click(app, w, 160, 360);
     CHECK(strcmp(w->chosen, "dd0001") == 0);
-    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 197, 349, 1, 1 }));
+    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 158, 349, 1, 1 }));
     CHECK(same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 267, 294, 1, 1 }));
 
     /* An aircraft outside the map is not drawn and cannot be tapped. */
@@ -2365,18 +2559,6 @@ static void test_flights_rain_data(void)
     }
 }
 
-/** @brief Encode a square image as a PNG and return the count of bytes. */
-static size_t png_file(const uint32_t *px, int side, void *out, size_t cap)
-{
-    FILE *f = fmemopen(out, cap, "wb");
-    long len;
-
-    CHECK(f != NULL && tiku_png_write_stream(f, px, side, side, 0) == 0);
-    len = ftell(f);
-    CHECK(fclose(f) == 0 && len > 0 && (size_t)len < cap);
-    return (size_t)len;
-}
-
 /** @brief Run until the next rain request, at most @p most ticks. */
 static void run_to_rain(fl_app_t *w, int *t, int most)
 {
@@ -2412,7 +2594,7 @@ static void test_flights_rain(const char *preview_dir)
     CHECK(mhttp.rain_seen == 2 && w->rain.zoom == 7 && w->png == NULL);
     CHECK(strcmp(mhttp.rain_url, "https://tilecache.rainviewer.com/v2/radar/"
                                  "38153e241ee2/256/7/10.00/20.00/2/1_0.png") == 0);
-    CHECK(access("/tmp/flights-rain.png", F_OK) != 0);
+    CHECK(access("/tmp/flights-image.png", F_OK) != 0);
     fl_rain_text(w, text, sizeof text);
     CHECK(strcmp(text, "Rain, 8 min ago") == 0);
     save_previews(&hc, preview_dir, "flights_rain");
@@ -2440,18 +2622,18 @@ static void test_flights_rain(const char *preview_dir)
 
     /* A smaller range uses the image; the squares move with the scale. The
      * larger range needs another zoom of the same frame. */
-    tap_range(w, 3u);
+    tap_range(w, 4u);
     run_ticks(app, w, &t, 20);
     CHECK(mhttp.rain_seen == 2);
     CHECK(pixel(&hc, 207 + 172, 221 - 114) == rain_swatch(&hc, 4));
     CHECK(pixel(&hc, 293, 163) == dry);
-    tap_range(w, 5u);
+    tap_range(w, 6u);
     CHECK(pixel(&hc, 207 + 43, 221 - 29) == rain_swatch(&hc, 4));
     run_ticks(app, w, &t, 60);
     CHECK(mhttp.rain_seen == 3 && mhttp.rain_index_seen == 1);
     CHECK(w->rain.zoom == 6 && strstr(mhttp.rain_url, "/256/6/") != NULL);
     CHECK(pixel(&hc, 293, 163) == rain_swatch(&hc, 4));
-    tap_range(w, 4u);
+    tap_range(w, 5u);
     run_ticks(app, w, &t, 60);
     CHECK(mhttp.rain_seen == 4 && w->rain.zoom == 7);
 
@@ -2490,7 +2672,7 @@ static void test_flights_rain(const char *preview_dir)
         CHECK(mhttp.rain_index_seen > seen && w->rain_sched.failed);
         CHECK(w->png == NULL && w->rain.zoom == 7);
         CHECK(pixel(&hc, 293, 163) == rain_swatch(&hc, 4));
-        CHECK(access("/tmp/flights-rain.png", F_OK) != 0);
+        CHECK(access("/tmp/flights-image.png", F_OK) != 0);
     }
     mhttp.rain_body = NULL;
 
@@ -2553,7 +2735,7 @@ static void test_flights_rain(const char *preview_dir)
 
     /* The window may close while the image arrives. */
     w = start_flights("place=10,20\n", &hc, &svcs, &t);
-    tap_range(w, 5u);
+    tap_range(w, 6u);
     for (int i = 0; i < 100 && w->png == NULL; i++) run_ticks(app, w, &t, 1);
     CHECK(w->png != NULL);
     app->stop(w);
@@ -2576,7 +2758,7 @@ static void test_flights_sources(const char *preview_dir)
                       &t);
     CHECK(strcmp(mhttp.last_url, "https://opendata.adsb.fi/api/v3/lat/12.35/"
                                  "lon/-45.68/dist/173") == 0);
-    CHECK(w->range == 5u && strcmp(w->name, "Harbour Town, ZZ") == 0);
+    CHECK(w->range == 6u && strcmp(w->name, "Harbour Town, ZZ") == 0);
     CHECK(strcmp(fl_place_credit(w), "Place: Open-Meteo") == 0);
     read_store("/data/ts/flights", store, sizeof store);
     CHECK(strcmp(store, "place=Harbour Town; adsb.fi\nrange=100\n"
@@ -2622,9 +2804,9 @@ static void test_flights_sources(const char *preview_dir)
         run_ticks(app, w, &t, 5);
         seen = mhttp.reqs_seen;
         CHECK(ticks_to_due(w, t) > 25);
-        tap_range(w, 5u);
+        tap_range(w, 6u);
         run_ticks(app, w, &t, 20);
-        CHECK(w->range == 5u && mhttp.reqs_seen == seen);
+        CHECK(w->range == 6u && mhttp.reqs_seen == seen);
         run_ticks(app, w, &t, 510);
         CHECK(mhttp.reqs_seen >= seen + 9 && mhttp.reqs_seen <= seen + 11);
     }
@@ -2667,7 +2849,7 @@ static void test_flights_locality(const char *preview_dir)
     /* The setting starts another place, and its search is the first request.
      * It opens at 5 miles, and only the map has the exact coordinates. */
     w = start_flights("place=10,20\nrange=100\n", &hc, &svcs, &t);
-    CHECK(w->range == 5u && w->kind == FL_PLACE_POINT);
+    CHECK(w->range == 6u && w->kind == FL_PLACE_POINT);
     mhttp.search = mock_code_in;
     write_store("/data/ts/flights", "place=110037, India\nrange=100\n");
     run_ticks(app, w, &t, 60);
@@ -2678,7 +2860,7 @@ static void test_flights_locality(const char *preview_dir)
     CHECK(strcmp(mhttp.last_url,
                  "https://api.adsb.lol/v2/point/28.54/77.12/35") == 0);
     CHECK(strstr(mhttp.rain_url, "/256/7/28.54/77.12/2/1_0.png") != NULL);
-    CHECK(near_to(w->lat, 28.5445f, 0.0001f) && w->range == 1u);
+    CHECK(near_to(w->lat, 28.5445f, 0.0001f) && w->range == 2u);
     CHECK(strcmp(w->name, "110037, Najafgarh") == 0);
     read_store("/data/ts/flights", store, sizeof store);
     CHECK(strcmp(store, "place=110037, India\nrange=5\ngeo_for=110037, India\n"
@@ -2691,6 +2873,8 @@ static void test_flights_locality(const char *preview_dir)
     /* Closer and farther by one step for each tap, as far as they go. A
      * button at its end does nothing, and one let go outside does nothing. */
     wh_redraw(&hc, 1u);
+    tap_zoom(w, 1);
+    CHECK(w->range == 1u);
     tap_zoom(w, 1);
     CHECK(w->range == 0u);
     tap_zoom(w, 1);
@@ -2718,14 +2902,14 @@ static void test_flights_locality(const char *preview_dir)
     w = start_flights("place=110037, India\nrange=2\ngeo_for=110037, India\n"
                       "name=110037, Najafgarh\nlat=28.5445\nlon=77.1239\n",
                       &blank, &svcs, &t);
-    CHECK(mhttp.reqs_seen == 1 && w->range == 0u && w->have_geo);
+    CHECK(mhttp.reqs_seen == 1 && w->range == 1u && w->have_geo);
     mhttp.search = mock_code_in;
     write_store("/data/ts/flights",
                 "place=110037, India; adsb.fi; https://h.example/search\n"
                 "range=2\ngeo_for=110037, India\nname=110037, Najafgarh\n"
                 "lat=28.5445\nlon=77.1239\n");
     run_ticks(app, w, &t, 20);
-    CHECK(mhttp.searches == 0 && w->source == FL_SRC_FI && w->range == 0u);
+    CHECK(mhttp.searches == 0 && w->source == FL_SRC_FI && w->range == 1u);
     CHECK(strcmp(mhttp.last_url, "https://opendata.adsb.fi/api/v3/lat/28.54/"
                                  "lon/77.12/dist/10") == 0);
 
@@ -2746,7 +2930,7 @@ static void test_flights_locality(const char *preview_dir)
     write_store("/data/ts/flights", "place=999999, India\n");
     run_ticks(app, w, &t, 12000);
     CHECK(mhttp.searches == 2 && w->not_found && !w->have_geo);
-    CHECK(strcmp(fl_caption(w), "Place not found") == 0);
+    CHECK(strcmp(fl_caption(w), "Postcode or country not found") == 0);
     {
         int seen = mhttp.reqs_seen, rain = mhttp.rain_index_seen;
         run_ticks(app, w, &t, 2000);
@@ -2810,7 +2994,7 @@ static void test_flights_locality(const char *preview_dir)
         write_store("/data/ts/flights", "place=110037, India;; h/search\n");
         run_ticks(app, w, &t, 200);
         CHECK(mhttp.reqs_seen == seen + 2);
-        CHECK(strcmp(fl_caption(w), "Unknown source or search") == 0);
+        CHECK(strcmp(fl_caption(w), "Unknown source, search or map") == 0);
 
         /* Coordinates saved for the postcode alone are used. */
         write_store("/data/ts/flights", "place=10115\ngeo_for=10115\n"
@@ -2822,6 +3006,673 @@ static void test_flights_locality(const char *preview_dir)
     app->stop(w);
     free(hc.px);
     free(blank.px);
+}
+
+/** @brief Ranges of the widget, in nautical miles. */
+static const int map_nm[FL_RANGES] = { 1, 2, 5, 10, 25, 50, 100 };
+
+/** @brief Write the path of a file with a saved view. */
+static const char *map_file(int nm, char part)
+{
+    static char path[64];
+
+    snprintf(path, sizeof path, "/data/ts/flights-map%d%c", nm, part);
+    return wsdk_test_map_path(path);
+}
+
+/** @brief Return the size of a file with a saved view, or zero. */
+static long map_size(int nm, char part)
+{
+    struct stat st;
+
+    return stat(map_file(nm, part), &st) == 0 ? (long)st.st_size : 0;
+}
+
+/** @brief Remove all saved views. */
+static void map_clear(void)
+{
+    for (int i = 0; i < FL_RANGES; i++) {
+        (void)remove(map_file(map_nm[i], 'a'));
+        (void)remove(map_file(map_nm[i], 'b'));
+    }
+}
+
+/**
+ * @brief Compare a view with the mock world, whose projection is computed
+ *        here without the approximations of flights_map.h. Return the pixels
+ *        compared, those at least a tenth of a square from its sides.
+ */
+static int map_matches(const uint8_t *map, double lat, double lon, double nm,
+                       int zoom, unsigned turn)
+{
+    int seen = 0, wrong = 0;
+
+    for (int y = 0; y < 293; y++) {
+        double at = lat + (146 - y) * nm / 144.0 / 60.0;
+        double wide = cos(0.5 * (at + lat) / 57.2957795130823);
+        for (int x = 0; x < 379; x++) {
+            double east = lon + (x - 189) * nm / 144.0 / 60.0 / wide, edge;
+            unsigned want = cell_at(east, at, zoom, &edge);
+
+            if (edge < 0.1) continue;
+            seen++;
+            wrong += (map[y * 379 + x] & 15u) != (8u | ((want + turn) & 7u));
+        }
+    }
+    CHECK(wrong == 0);
+    return seen;
+}
+
+/** @brief Places on both sides of the equator and of both meridians. */
+static const struct { float lat, lon; } map_places[] = {
+    { 1.35f, 103.8f }, { 28.5f, 77.1f }, { 51.47f, -0.45f },
+    { -33.9f, 151.2f }, { 69.6f, 18.9f }, { 0.01f, -179.99f },
+    { -45.0f, 179.995f }, { 79.5f, -70.0f }, { 0.0f, 0.0f }
+};
+
+/** @brief The choice of tiles, where each pixel lies, and the packing. */
+static void test_flights_map_data(void)
+{
+    static uint8_t map[FL_MAP_W * FL_MAP_H], back[FL_MAP_W * FL_MAP_H];
+    static uint8_t packed[FL_MAP_W * FL_MAP_H];
+    static uint32_t px[256 * 256];
+    uint32_t seed = 1u;
+    size_t len;
+    fl_view_t v;
+
+    for (size_t p = 0u; p < sizeof map_places / sizeof map_places[0]; p++) {
+        double lat = map_places[p].lat, lon = map_places[p].lon;
+        for (int k = 0; k < FL_RANGES; k++) {
+            double size, per, away = -1.0;
+            uint32_t done = 0u;
+            fl_tiles_t t;
+            int n, count = 0;
+
+            fl_view_init(&v, (float)lat, (float)lon,
+                         (float)map_nm[k] / 144.0f);
+            t = fl_view_tiles(&v);
+            size = 256.0 * (double)(1 << v.zoom);
+            per = map_nm[k] / 144.0 / 60.0 / cos(lat / 57.2957795130823) *
+                  size / 360.0;
+            CHECK(per > 0.70 && per < 1.42);
+            CHECK(t.columns * t.rows <= 12);
+            memset(map, 0, sizeof map);
+
+            /* The tiles come from the middle outwards, each of them once. */
+            while ((n = fl_view_next(&v, done)) >= 0 && count < 13) {
+                char url[96], want[96];
+                double cx = (t.left + n % t.columns) * 256 + 128 - v.x;
+                double cy = (t.top + n / t.columns) * 256 + 128 - v.y;
+                double d = cx * cx + cy * cy;
+                int zoom;
+                long x, y;
+
+                CHECK((done >> n & 1u) == 0u && d >= away - 1.0);
+                away = d;
+                CHECK(fl_tile_url(&v, n, "https://t/x", url, sizeof url));
+                CHECK(sscanf(url, "https://t/x/%d/%ld/%ld.png", &zoom, &x,
+                             &y) == 3);
+                snprintf(want, sizeof want, "https://t/x/%d/%ld/%ld.png",
+                         zoom, x, y);
+                CHECK(strcmp(url, want) == 0 && zoom == v.zoom);
+                CHECK(x >= 0 && x < 1L << zoom && y >= 0 && y < 1L << zoom);
+                /* At 0,0 four tiles are as near. */
+                if (count == 0 && lat != 0.0) {
+                    double m = asinh(tan(lat / 57.2957795130823));
+                    CHECK(x == (long)floor((lon + 180.0) / 360.0 *
+                                           (double)(1 << zoom)));
+                    CHECK(y == (long)floor((0.5 - m / 6.28318530717959) *
+                                           (double)(1 << zoom)));
+                }
+                mock_tile(MOCK_TILE_CELLS, zoom, x, y, px);
+                fl_view_take(&v, n, px, map);
+                done |= 1u << n;
+                count++;
+            }
+            CHECK(count >= 1 && count <= 12);
+
+            /* No pixel is left out, and all show the right place. */
+            for (size_t i = 0u; i < sizeof map; i++) {
+                if (!(map[i] & FL_MAP_KNOWN)) {
+                    CHECK(!"a pixel without a tile");
+                    break;
+                }
+            }
+            CHECK(map_matches(map, lat, lon, map_nm[k], v.zoom, 0u) >
+                  FL_MAP_W * FL_MAP_H / 3);
+
+            len = fl_map_pack(map, packed, sizeof packed);
+            CHECK(len > 4u && len < 20000u);
+            memset(back, 0xff, sizeof back);
+            fl_map_unpack(packed, len, back);
+            CHECK(memcmp(map, back, sizeof map) == 0);
+        }
+    }
+
+    /* The height on the map has the error of a float, and the tiles cover
+     * every row, of which the one farther from the equator is the widest. */
+    for (int k = -7999; k <= 7999; k += 7) {
+        float lat = (float)k * 0.01f;
+        double want = asinh(tan((double)lat / 57.2957795130823));
+        CHECK(fabs((double)fl_mercator(lat) - want) <
+              (fabs(want) < 0.2 ? 2e-7 : 1.5e-6));
+    }
+    for (int k = 0; k < 4000; k++) {
+        fl_tiles_t t;
+        int missed = 0;
+
+        fl_view_init(&v, (float)(k % 159) - 79.0f, (float)k * 0.0913f - 180.0f,
+                     (float)map_nm[4 + k % 3] / 144.0f);
+        t = fl_view_tiles(&v);
+        for (int row = 0; row < FL_MAP_H; row += 73) {
+            float x, y, step;
+            fl_view_row(&v, row, &x, &y, &step);
+            missed += floor(x / 256.0f) < t.left;
+            missed += floor((x + 378.0f * step) / 256.0f) >= t.left + t.columns;
+            missed += floor(y / 256.0f) < t.top;
+            missed += floor(y / 256.0f) >= t.top + t.rows;
+        }
+        CHECK(missed == 0);
+    }
+
+    /* The rain of a pixel stays when its tile arrives and is not packed. */
+    fl_view_init(&v, 1.35f, 103.8f, 5.0f / 144.0f);
+    memset(map, 3 << FL_MAP_RAIN, sizeof map);
+    fl_view_take(&v, fl_view_next(&v, 0u), px, map);
+    CHECK(map[146 * 379 + 189] >> FL_MAP_RAIN == 3);
+    CHECK(map[146 * 379 + 189] & FL_MAP_KNOWN);
+
+    /* There is no map near the poles, and an address has to fit. */
+    fl_view_init(&v, 80.5f, 10.0f, 0.1f);
+    CHECK(v.zoom == 0);
+    fl_view_init(&v, -80.5f, 10.0f, 0.1f);
+    CHECK(v.zoom == 0);
+    fl_view_init(&v, 10.0f, 10.0f, 0.1f);
+    CHECK(!fl_tile_url(&v, 0, "https://tile.example", (char *)packed, 24u));
+
+    /* The eight colours are their own nearest. */
+    for (unsigned i = 0u; i < 8u; i++) {
+        CHECK(fl_map_rgb(i) == cell_rgb[i]);
+        CHECK(fl_map_nearest((int)(cell_rgb[i] >> 16),
+                             (int)(cell_rgb[i] >> 8 & 255u),
+                             (int)(cell_rgb[i] & 255u)) == i);
+    }
+    for (int c = 0; c < 4096; c++) {
+        int part[3] = { (c >> 8) * 17, (c >> 4 & 15) * 17, (c & 15) * 17 };
+        int got = fl_map_nearest(part[0], part[1], part[2]);
+        int least = 1 << 30, is = 0;
+
+        for (int i = 0; i < 8; i++) {
+            int sum = 0;
+            for (int j = 0; j < 3; j++) {
+                int d = part[j] - (int)(cell_rgb[i] >> (16 - 8 * j) & 255u);
+                sum += d * d;
+            }
+            if (sum < least) least = sum;
+            if (i == got) is = sum;
+        }
+        CHECK(is == least);
+    }
+
+    /* Colours without order survive the packing, which grows by less than a
+     * tenth. A buffer that is one byte short is refused. */
+    for (size_t i = 0u; i < sizeof map; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        map[i] = (uint8_t)(FL_MAP_KNOWN | seed >> 29);
+    }
+    len = fl_map_pack(map, packed, sizeof packed);
+    CHECK(len > sizeof map * 3u / 8u && len < sizeof map * 33u / 80u);
+    fl_map_unpack(packed, len, back);
+    CHECK(memcmp(map, back, sizeof map) == 0);
+    CHECK(fl_map_pack(map, packed, len) == len);
+    CHECK(fl_map_pack(map, packed, len - 1u) == 0u);
+    for (size_t cap = 0u; cap < 4u; cap++) {
+        uint8_t *few = malloc(cap * 100u + 1u);
+        CHECK(few != NULL && fl_map_pack(map, few, cap * 100u + 1u) == 0u);
+        free(few);
+    }
+
+    /* Damaged and short data give some view and read nothing beyond. */
+    for (size_t cut = 0u; cut < 6u; cut++) {
+        uint8_t *few = malloc(cut + 1u);
+        CHECK(few != NULL);
+        if (!few) break;
+        memset(few, 0x5a, cut + 1u);
+        fl_map_unpack(few, cut, back);
+        CHECK((back[sizeof back - 1u] & ~FL_MAP_COLOUR) == FL_MAP_KNOWN);
+        free(few);
+    }
+}
+
+/** @brief Run until no tile is missing, at most @p most ticks. */
+static void run_to_map(fl_app_t *w, int *t, int most)
+{
+    while (!w->map_ready && most-- > 0) {
+        run_ticks(&widget_flights_app, w, t, 1);
+    }
+    CHECK(w->map_ready);
+}
+
+/** @brief Close the widget and open it again with the same settings. */
+static fl_app_t *reopen_flights(fl_app_t *w, w_host_t *hc,
+                                tiku_app_services_t *svcs, int *t)
+{
+    char store[512];
+
+    read_store("/data/ts/flights", store, sizeof store);
+    widget_flights_app.stop(w);
+    free(hc->px);
+    return start_flights(store, hc, svcs, t);
+}
+
+/** @brief Count the pixels of a part of the window that have a colour. */
+static int count_colour(const w_host_t *hc, tiku_rect_t r, tiku_rgb_t c)
+{
+    int n = 0;
+
+    for (int y = r.y; y < r.y + r.h; y++) {
+        for (int x = r.x; x < r.x + r.w; x++) n += pixel(hc, x, y) == c;
+    }
+    return n;
+}
+
+/** @brief The map under the aircraft: requests, storage and failures. */
+static void test_flights_map(const char *preview_dir)
+{
+    static const tiku_rect_t corner = { 207, 350, 189, 17 };
+    static const tiku_rect_t outer = { 160, 350, 45, 17 };   /* "10 nm" */
+    static uint8_t first[FL_MAP_W * FL_MAP_H];
+    const tiku_app_descriptor_t *app = &widget_flights_app;
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    fl_app_t *w;
+    draw_cb_t paint;
+    int t, seen, tiles, label;
+
+    /* The aircraft come first, then the tile in the middle and the others.
+     * The tile number is the one of the published formula for the place. */
+    map_clear();
+    mhttp.tiles = MOCK_TILE_CELLS;
+    w = start_flights("place=1.3521,103.8198\nrange=10\n", &hc, &svcs, &t);
+    CHECK(!mhttp.tile_early && mhttp.reqs_seen >= 1);
+    CHECK(strcmp(mhttp.tile_first,
+                 "https://tile.openstreetmap.org/10/807/508.png") == 0);
+    run_to_map(w, &t, 600);
+    tiles = mhttp.tile_tries;
+    CHECK(tiles >= 2 && tiles <= 12 && w->png == NULL);
+    CHECK(map_matches(w->map, 1.3521, 103.8198, 10.0, w->view.zoom, 0u) >
+          30000);
+    run_ticks(app, w, &t, 200);
+    CHECK(mhttp.rain_seen == 2);
+    CHECK(access("/tmp/flights-image.png", F_OK) != 0);
+    memcpy(first, w->map, sizeof first);
+
+    /* The colours of the map differ from each other in every theme, and the
+     * credit is on it. */
+    for (int theme = 0; theme < 3; theme++) {
+        tiku_rgb_t c[8] = { 0 };
+        int found = 0;
+
+        tiku_theme_set(theme == 0 ? NULL : theme == 1 ? tiku_theme_dark()
+                                                      : tiku_theme_mono());
+        wh_redraw(&hc, 1u);
+        for (int y = 20; y < 100; y++) {
+            for (int x = 20; x < 170; x++) {
+                uint8_t at = w->map[y * 379 + x];
+                tiku_rgb_t is = pixel(&hc, 18 + x, 75 + y);
+
+                if (at >> FL_MAP_RAIN) continue;
+                if (!(found >> (at & 7) & 1)) c[at & 7] = is;
+                found |= 1 << (at & 7);
+            }
+        }
+        CHECK(found == 255);
+        for (int i = 0; i < 8; i++) {
+            for (int k = 0; k < i; k++) {
+                CHECK(theme == 2 ? i - k < 3 || colour_gap(c[i], c[k]) >= 6
+                                 : c[i] != c[k]);
+            }
+        }
+        CHECK(count_colour(&hc, corner,
+                           tiku_dim(TIKU_C_TEXT, TIKU_C_DOC) & 0xffffffu) >
+              20);
+    }
+    tiku_theme_set(NULL);
+    wh_redraw(&hc, 1u);
+    label = count_colour(&hc, outer,
+                         tiku_dim(TIKU_C_TEXT, TIKU_C_DOC) & 0xffffffu);
+    CHECK(label > 0);
+    save_previews(&hc, preview_dir, "flights_map");
+    tiku_theme_set(NULL);
+
+    /* A finished view is not requested again: not later, not by Sync, not
+     * after another range has been shown, and not by the next window. */
+    run_ticks(app, w, &t, 6000);
+    click_sync(app, w, &hc);
+    run_ticks(app, w, &t, 300);
+    CHECK(mhttp.tile_tries == tiles);
+    tap_range(w, 4u);
+    CHECK((w->map[0] & FL_MAP_KNOWN) == 0u);
+    run_to_map(w, &t, 900);
+    CHECK(map_matches(w->map, 1.3521, 103.8198, 25.0, w->view.zoom, 0u) >
+          30000);
+    seen = mhttp.tile_tries;
+    CHECK(seen > tiles);
+    tap_range(w, 3u);
+    run_ticks(app, w, &t, 300);
+    CHECK(mhttp.tile_tries == seen);
+    for (size_t i = 0u; i < sizeof first; i++) first[i] &= 15u;
+    for (size_t i = 0u; i < sizeof first; i++) {
+        if ((w->map[i] & 15u) != first[i]) {
+            CHECK(!"another view after a change of range");
+            break;
+        }
+    }
+    CHECK(map_size(10, 'a') > 1000 && map_size(10, 'a') <= 16384);
+    w = reopen_flights(w, &hc, &svcs, &t);
+    run_ticks(app, w, &t, 300);
+    CHECK(mhttp.tile_tries == 0 && fl_map_drawn(w) && w->map_ready);
+    CHECK(map_matches(w->map, 1.3521, 103.8198, 10.0, w->view.zoom, 0u) >
+          30000);
+    tap_range(w, 4u);
+    run_ticks(app, w, &t, 300);
+    CHECK(mhttp.tile_tries == 0 && fl_map_drawn(w));
+    tap_range(w, 3u);
+
+    /* After 30 days it is drawn and requested again. */
+    {
+        uint32_t made = (uint32_t)time(NULL) - 30u * 86400u + 600u;
+        for (int late = 0; late < 2; late++) {
+            FILE *f = fopen(map_file(10, 'a'), "r+b");
+            CHECK(f != NULL && fseek(f, 12L, SEEK_SET) == 0 &&
+                  fwrite(&made, 4u, 1u, f) == 1u && fclose(f) == 0);
+            mhttp.tiles = MOCK_TILE_OTHER;
+            w = reopen_flights(w, &hc, &svcs, &t);
+            CHECK(fl_map_drawn(w));
+            if (!late) {
+                run_ticks(app, w, &t, 400);
+                CHECK(mhttp.tile_tries == 0);
+            }
+            made -= 1200u;
+        }
+        run_to_map(w, &t, 900);
+        CHECK(mhttp.tile_tries == tiles);
+        CHECK(map_matches(w->map, 1.3521, 103.8198, 10.0, w->view.zoom, 3u) >
+              30000);
+        w = reopen_flights(w, &hc, &svcs, &t);
+        run_ticks(app, w, &t, 300);
+        CHECK(mhttp.tile_tries == 0);
+    }
+
+    /* A damaged file is not used, whichever byte is wrong. */
+    for (int i = 0; i < 4; i++) {
+        static const long at[] = { 0L, 16L, 24L, 400L };
+        FILE *f = fopen(map_file(10, 'a'), "r+b");
+        int c;
+
+        CHECK(f != NULL && fseek(f, at[i], SEEK_SET) == 0);
+        c = fgetc(f);
+        CHECK(fseek(f, at[i], SEEK_SET) == 0 && fputc(c ^ 0x55, f) != EOF);
+        CHECK(fclose(f) == 0);
+        w = reopen_flights(w, &hc, &svcs, &t);
+        run_to_map(w, &t, 900);
+        CHECK(mhttp.tile_tries == tiles);
+    }
+
+    /* The view of one place is not used for another, to the east either. */
+    write_store("/data/ts/flights", "place=1.3521,103.8218\nrange=10\n");
+    seen = mhttp.tile_tries;
+    run_ticks(app, w, &t, 2);
+    CHECK(!fl_map_drawn(w));
+    run_to_map(w, &t, 900);
+    CHECK(mhttp.tile_tries > seen);
+    write_store("/data/ts/flights", "place=1.3541,103.8198\nrange=10\n");
+    seen = mhttp.tile_tries;
+    run_ticks(app, w, &t, 2);
+    CHECK(!fl_map_drawn(w));
+    run_to_map(w, &t, 900);
+    CHECK(mhttp.tile_tries > seen);
+    CHECK(map_matches(w->map, 1.3541, 103.8198, 10.0, w->view.zoom, 3u) >
+          30000);
+
+    /* Another server is asked at once, and "off" asks none. */
+    mhttp.tiles = MOCK_TILE_CELLS;
+    write_store("/data/ts/flights", "place=1.3541,103.8198;;; "
+                                    "http://tile.example/tiles\nrange=10\n");
+    run_ticks(app, w, &t, 2);
+    CHECK(!fl_map_drawn(w));
+    run_to_map(w, &t, 900);
+    CHECK(strncmp(mhttp.tile_url, "http://tile.example/tiles/10/", 29u) == 0);
+    CHECK(map_matches(w->map, 1.3541, 103.8198, 10.0, w->view.zoom, 0u) >
+          30000);
+    write_store("/data/ts/flights", "place=1.3541,103.8198;;;off\nrange=10\n");
+    seen = mhttp.tile_tries;
+    run_ticks(app, w, &t, 600);
+    CHECK(mhttp.tile_tries == seen && !fl_map_drawn(w));
+    wh_redraw(&hc, 1u);
+    CHECK(count_colour(&hc, corner,
+                       tiku_dim(TIKU_C_TEXT, TIKU_C_DOC) & 0xffffffu) == 0);
+    CHECK(count_colour(&hc, outer,
+                       tiku_dim(TIKU_C_TEXT, TIKU_C_DOC) & 0xffffffu) == label);
+
+    /* A place found by its name is not drawn on the map of the last one. */
+    write_store("/data/ts/flights", "place=1.3541,103.8198\nrange=10\n");
+    run_ticks(app, w, &t, 2);
+    run_to_map(w, &t, 900);
+    CHECK(fl_map_drawn(w));
+    write_store("/data/ts/flights", "place=Harbour Town\nrange=10\n");
+    for (int i = 0; i < 100; i++) {
+        run_ticks(app, w, &t, 1);
+        CHECK(!fl_map_drawn(w) || w->view.lat == w->lat);
+    }
+    CHECK(w->have_geo && near_to(w->view.lat, 12.3456f, 0.0001f));
+
+    /* No map near the poles. */
+    seen = mhttp.tile_tries;
+    write_store("/data/ts/flights", "place=85,20\n");
+    run_ticks(app, w, &t, 400);
+    CHECK(mhttp.tile_tries == seen && !fl_map_drawn(w));
+    app->stop(w);
+    free(hc.px);
+
+    /* A replaced request is made again. So is one after an error of the
+     * server or a reply that is no tile, with longer and longer waits. After
+     * a refusal nothing is requested until Sync or a new setting. */
+    map_clear();
+    w = start_flights("place=28.5,77.1\nrange=5\n", &hc, &svcs, &t);
+    run_to_map(w, &t, 900);
+    tiles = mhttp.tile_tries;
+    for (int i = 0; i < 5; i++) {
+        static const int status[] = { 0, 503, 0, 403, 429 };
+
+        app->stop(w);
+        free(hc.px);
+        map_clear();
+        mhttp.tiles = MOCK_TILE_NONE;
+        w = start_flights("place=28.5,77.1\nrange=5\n", &hc, &svcs, &t);
+        run_ticks(app, w, &t, 1600);
+        mhttp.tile_tries = 0;
+        mhttp.tiles = i == 2 ? MOCK_TILE_BROKEN : MOCK_TILE_CELLS;
+        mhttp.tile_status = status[i];
+        mhttp.tile_lose = i == 0;
+        seen = mhttp.reqs_seen;
+        click_sync(app, w, &hc);
+        if (i == 0) {
+            for (int k = 0; k < 200 && mhttp.tile_lose; k++) {
+                run_ticks(app, w, &t, 1);
+            }
+            run_ticks(app, w, &t, 18);
+            CHECK(mhttp.tile_tries == 1);
+        }
+        run_ticks(app, w, &t, 6000);
+        CHECK(mhttp.reqs_seen > seen + 3 && !w->core.sched.failed);
+        CHECK(w->png == NULL);
+        if (i == 0) {
+            CHECK(w->map_ready && mhttp.tile_tries == tiles + 1);
+        } else {
+            CHECK(!w->map_ready && !fl_map_drawn(w));
+            CHECK(i < 3 ? mhttp.tile_tries >= 3 && mhttp.tile_tries <= 8
+                        : mhttp.tile_tries == 1);
+            CHECK(map_size(5, 'a') == 0);
+            mhttp.tile_status = 0;
+            mhttp.tiles = MOCK_TILE_CELLS;
+            if (i < 4) click_sync(app, w, &hc);
+            else write_store("/data/ts/flights", "place=28.50,77.1\nrange=5\n");
+            run_ticks(app, w, &t, 2);
+            run_to_map(w, &t, 900);
+        }
+        CHECK(map_matches(w->map, 28.5, 77.1, 5.0, w->view.zoom, 0u) > 30000);
+    }
+
+    /* Another range ends the tile request of the last one. */
+    app->stop(w);
+    free(hc.px);
+    map_clear();
+    w = start_flights("place=28.5,77.1\nrange=5\n", &hc, &svcs, &t);
+    run_to_map(w, &t, 900);
+    run_ticks(app, w, &t, 200);
+    tap_range(w, 3u);
+    for (int i = 0; i < 200 && (w->core.fetch.id == 0u ||
+                                w->ask != FL_ASK_TILE); i++) {
+        run_ticks(app, w, &t, 1);
+    }
+    CHECK(w->ask == FL_ASK_TILE && w->core.fetch.id != 0u);
+    tap_range(w, 5u);
+    CHECK(w->core.fetch.id == 0u && !mhttp.active);
+    run_to_map(w, &t, 900);
+    CHECK(map_matches(w->map, 28.5, 77.1, 50.0, w->view.zoom, 0u) > 30000);
+
+    /* Ranges that are passed quickly are not requested. */
+    seen = mhttp.tile_tries;
+    for (unsigned k = 6u; k > 0u; k--) {
+        tap_range(w, k - 1u);
+        run_ticks(app, w, &t, 3);
+        CHECK(mhttp.tile_tries == seen);
+    }
+    app->stop(w);
+    free(hc.px);
+
+    /* Each tile is drawn when it arrives. */
+    map_clear();
+    w = open_flights("place=28.5,77.1\nrange=5\n", &hc, &svcs, &t);
+    run_ticks(app, w, &t, 2);
+    CHECK(!w->map_ready);
+    while (!w->map_ready && t < 2000) {
+        uint32_t done = w->tiles_done;
+        int drawn = hc.redraws;
+        run_ticks(app, w, &t, 1);
+        CHECK(w->tiles_done == done || hc.redraws > drawn);
+    }
+    CHECK(w->map_ready);
+    app->stop(w);
+    free(hc.px);
+
+    /* Over a map the place, the names and the rain stand out, and the rain
+     * shows what is under it. */
+    map_clear();
+    w = start_flights("place=10.004,20.004\nrange=50\n", &hc, &svcs, &t);
+    run_to_map(w, &t, 900);
+    run_ticks(app, w, &t, 200);
+    CHECK(fl_rain_drawn(w) && fl_map_drawn(w));
+    wh_redraw(&hc, 1u);
+    CHECK(pixel(&hc, 210, 221) == (TIKU_C_TEXT & 0xffffffu));
+    CHECK(count_colour(&hc, (tiku_rect_t){ 216, 178, 44, 16 },
+                       TIKU_C_TEXT & 0xffffffu) > 10);
+    {
+        tiku_rgb_t kinds[64];
+        int count = 0;
+
+        for (int y = 290; y < 350; y++) {
+            for (int x = 24; x < 84; x++) {
+                tiku_rgb_t c = pixel(&hc, x, y);
+                int i = 0;
+
+                if (w->map[(y - 75) * 379 + x - 18] >> FL_MAP_RAIN != 1) {
+                    continue;
+                }
+                while (i < count && kinds[i] != c) i++;
+                if (i == count && count < 64) kinds[count++] = c;
+            }
+        }
+        CHECK(count >= 5);
+    }
+
+    /* The rain returns with a range that was left before the next drawing. */
+    seen = (int)w->wet;
+    CHECK(seen > 0);
+    paint = hc.paint;
+    hc.paint = NULL;
+    tap_zoom(w, 1);
+    tap_zoom(w, 0);
+    hc.paint = paint;
+    wh_redraw(&hc, 1u);
+    CHECK(w->map[(337 - 75) * 379 + 28 - 18] >> FL_MAP_RAIN != 0);
+    app->stop(w);
+    free(hc.px);
+
+    /* The window may close while a tile arrives. */
+    map_clear();
+    w = open_flights("place=28.5,77.1\nrange=5\n", &hc, &svcs, &t);
+    for (int i = 0; i < 400 && w->png == NULL; i++) run_ticks(app, w, &t, 1);
+    CHECK(w->png != NULL && w->ask == FL_ASK_TILE);
+    app->stop(w);
+    CHECK(!mhttp.active);
+    free(hc.px);
+
+    /* Views that pack badly take two files. The oldest are removed so that
+     * all of them stay within 48 KB, and the last one is always kept. */
+    map_clear();
+    mhttp.tiles = MOCK_TILE_NOISE;
+    w = start_flights("place=28.5,77.1\nrange=1\n", &hc, &svcs, &t);
+    for (unsigned k = 0u; k < FL_RANGES; k++) {
+        long total = 0, own;
+
+        tap_range(w, k);
+        run_to_map(w, &t, 1200);
+        for (int i = 0; i < FL_RANGES; i++) {
+            long a = map_size(map_nm[i], 'a'), b = map_size(map_nm[i], 'b');
+            CHECK(a <= 16384 && b <= 16384 && (a > 0 || b == 0));
+            total += a + b;
+        }
+        own = map_size(map_nm[k], 'a') + map_size(map_nm[k], 'b');
+        CHECK(own > 14000 && (k < 2u || map_size(map_nm[k], 'b') > 0));
+        CHECK(total <= 49152 + FL_RANGES * 32);
+        CHECK(k < 3u || map_size(1, 'a') == 0);
+    }
+    seen = mhttp.tile_tries;
+    for (unsigned k = 0u; k < FL_RANGES; k++) tap_range(w, k);
+    run_ticks(app, w, &t, 200);
+    CHECK(mhttp.tile_tries == seen);
+    memcpy(first, w->map, sizeof first);
+    w = reopen_flights(w, &hc, &svcs, &t);
+    CHECK(mhttp.tile_tries == 0 && fl_map_drawn(w));
+    {
+        int same = 1;
+        for (size_t i = 0u; i < sizeof first; i++) {
+            same = same && (first[i] & 15u) == (w->map[i] & 15u);
+        }
+        CHECK(same);
+    }
+
+    /* Without its second file a view is requested again. */
+    CHECK(remove(map_file(100, 'b')) == 0);
+    w = reopen_flights(w, &hc, &svcs, &t);
+    run_to_map(w, &t, 1200);
+    CHECK(mhttp.tile_tries > 0 && map_size(100, 'b') > 0);
+    app->stop(w);
+    free(hc.px);
+
+    /* A view that cannot be saved leaves no file and is shown. */
+    map_clear();
+    CHECK(mkdir(map_file(5, 'b'), 0755) == 0);
+    w = start_flights("place=28.5,77.1\nrange=5\n", &hc, &svcs, &t);
+    run_to_map(w, &t, 1200);
+    CHECK(fl_map_drawn(w) && map_size(5, 'a') == 0);
+    app->stop(w);
+    CHECK(rmdir(map_file(5, 'b')) == 0);
+    free(hc.px);
+    map_clear();
+    mhttp.tiles = MOCK_TILE_NONE;
 }
 
 /** @brief Give a settings file the time that the board's store reports. */
@@ -2988,9 +3839,11 @@ int main(int argc, char **argv)
     test_flights(preview_dir);
     test_flights_drawing(preview_dir);
     test_flights_rain_data();
+    test_flights_map_data();
     test_flights_rain(preview_dir);
     test_flights_sources(preview_dir);
     test_flights_locality(preview_dir);
+    test_flights_map(preview_dir);
     test_settings_followed();
 
     printf("loadable_widgets (20 packages): %d checks, %d failed\n", checks, fails);

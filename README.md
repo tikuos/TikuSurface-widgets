@@ -57,7 +57,7 @@ its file under `/data/ts/`, which Settings edits.
 | Widget | Setting | Service |
 | --- | --- | --- |
 | Air & UV | `place`: a name, or `latitude,longitude` in degrees | Open-Meteo geocoding, air quality and forecast |
-| Flights | `place`: as for Air & UV, or a postcode and its country, then optionally `;` and a source | Open-Meteo geocoding or Nominatim, RainViewer, and adsb.lol, adsb.fi or a receiver |
+| Flights | `place`: as for Air & UV, or a postcode and its country, then optionally `;` and a source | Open-Meteo geocoding or Nominatim, OpenStreetMap, RainViewer, and adsb.lol, adsb.fi or a receiver |
 | Papers | `cats`: up to four arXiv categories | arXiv query interface |
 | Podcast | `url`: the address of an RSS feed | that feed |
 | Quakes | `feed`: the name of a summary feed, such as `4.5_day` | US Geological Survey earthquake feeds |
@@ -83,8 +83,8 @@ uncompressed reply and gives a request 20 s.
 
 Flights is a map of the airborne aircraft around a place, with north up. The
 place is at the centre of the largest ring, whose radius is the chosen range:
-2, 5, 10, 25, 50 or 100 nautical miles. The buttons + and - choose a closer
-and a farther one. The map is wider than the ring and shows the aircraft out
+1, 2, 5, 10, 25, 50 or 100 nautical miles. The buttons + and - choose a
+closer and a farther one. The map is wider than the ring and shows the aircraft out
 to its edges. Marks point along the reported track and move
 between refreshes at the reported speed, for at most 300 s. A mark's colour
 gives the altitude; the squawk codes 7500, 7600 and 7700 are red. The Mono
@@ -92,12 +92,14 @@ theme has four greys for the altitude, darkest below 5,000 feet, and does
 not mark those codes. The lines at the right describe the aircraft that was
 tapped, or the nearest one.
 
-The ground of the map is the rain radar of
+The ground is a street map from
+[OpenStreetMap](https://www.openstreetmap.org/copyright), in eight colours
+that follow the theme. Over it lies the rain radar of
 [RainViewer](https://www.rainviewer.com/), in four strengths from 15, 25, 35
 and 45 dBZ. The line above their key gives the age of the frame; a frame is
 drawn for an hour after its time. RainViewer needs no key and offers its
-interface for personal and educational use. The widget requests no image for
-a place more than 80 degrees north or south.
+interface for personal and educational use. The widget requests no rain and
+no map for a place more than 80 degrees north or south.
 
 The place is one of
 
@@ -122,6 +124,21 @@ the network it waits 1 to 16 minutes. The last line at the right
 credits [OpenStreetMap](https://www.openstreetmap.org/copyright), whose data
 is under the ODbL 1.0. A second `;` in the setting gives the address of
 another Nominatim service: `110037, India;; https://192.0.2.10/search`.
+
+The map comes in tiles of 256 by 256 pixels. One view of a place at one range
+takes 2 to 12 of them, which the widget requests one after another, the
+middle one first. The server's
+[usage policy](https://operations.osmfoundation.org/policies/tiles/) asks
+for a credit on the map and for tiles that are kept for at least 7 days. The
+widget credits OpenStreetMap at the bottom right of the map. It keeps a
+finished view in memory while its window is open and in `/data/ts`, and
+requests it again after 30 days. [flights_map.h](flights/flights_map.h)
+packs a view into 7 to 20 KB; the oldest views are removed from the store
+when all of them exceed 48 KB. The numbers of the tiles tell the server which
+area is shown. After a refusal the widget requests no tile until Sync is
+pressed, the setting changes or the window opens again. A third `;` in the
+setting gives the address of another tile server, or `off` for no map:
+`Singapore;;; off`.
 
 The part after the first `;` chooses the source of the aircraft:
 

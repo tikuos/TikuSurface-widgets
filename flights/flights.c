@@ -20,7 +20,9 @@
 /*---------------------------------------------------------------------------*/
 
 #include "flights.h"
+#include "tiku_crypto.h"
 #include "tiku_iconpaint.h"
+#include <time.h>
 
 /*---------------------------------------------------------------------------*/
 /* CONSTANTS                                                                 */
@@ -28,9 +30,9 @@
 
 /*
  * Settings writes /data/ts/flights with "place": a name, "postcode, country"
- * or "latitude,longitude", then optionally ";" and a source, then ";" and the
- * address of the postcode search. The widget adds the resolved coordinates
- * and the range.
+ * or "latitude,longitude", then optionally ";" and a source, ";" and the
+ * address of the postcode search, and ";" and the address of the map's tiles.
+ * The widget adds the resolved coordinates and the range.
  *
  * Postcodes are searched with the public Nominatim service, whose policy
  * (https://operations.osmfoundation.org/policies/nominatim/) asks for kept
@@ -43,21 +45,25 @@
  * a second. A receiver has no limit; its interval leaves time for the
  * requests of other widgets, which a request of this one replaces.
  *
+ * The tiles come from OpenStreetMap's server, whose policy
+ * (https://operations.osmfoundation.org/policies/tiles/) asks for a credit
+ * on the map and for tiles that are kept for at least 7 days. A view is
+ * requested once and kept packed: in memory while the window is open, and
+ * the last ones in the settings store. It is requested again after 30 days.
+ *
  * RainViewer adds a radar frame every 10 minutes. Its index is read every
  * 285 units, and an image is requested if the frame or the zoom is new.
  */
 
 #define FL_W             592
 #define FL_H             384
-#define FL_MAP_W         379
-#define FL_MAP_H         293
 #define FL_RADIUS        144     /**< Pixels from the centre to the range */
 #define FL_ZOOM_H        40
 #define FL_ZOOM_W        52      /**< Width of a zoom button */
 #define FL_LINE_H        17
 #define FL_NOTE_H        15      /**< Line of the legends and the sources */
 #define FL_RAIN_REFRESH  285u
-#define FL_RAIN_FILE     "/tmp/flights-rain.png"
+#define FL_IMAGE_FILE    "/tmp/flights-image.png"
 #define FL_STORE_PATH    "/data/ts/flights"
 #define FL_DEFAULT       "Singapore"
 #define FL_SLOT          7u
@@ -66,18 +72,22 @@
 #define FL_CHECK_US      1000000LL
 #define FL_TAP_PX        16      /**< Farthest a tap may be from a mark */
 #define FL_NAMES         24      /**< Most callsigns drawn on the map */
-#define FL_FIXED         3       /**< Texts that are part of the map */
-#define FL_RANGE_PLACE   4u      /**< Range at first: 50 nautical miles */
-#define FL_RANGE_CODE    1u      /**< Range for a new postcode: 5 */
+#define FL_FIXED         4       /**< Texts that are part of the map */
+#define FL_MAP_MAGIC     0x314d4c46u  /**< Start of a file with a view */
+#define FL_MAP_PART      16000u  /**< Bytes of a view in one file */
+#define FL_MAP_STORE     49152u  /**< Most bytes of all views in the store */
+#define FL_MAP_AGE       (30u * 86400u)  /**< Seconds that a view is used */
+#define FL_RANGE_PLACE   5u      /**< Range at first: 50 nautical miles */
+#define FL_RANGE_CODE    2u      /**< Range for a new postcode: 5 */
 
 /** @brief Schedule units between refreshes, by fl_source_t. */
 static const uint16_t fl_refresh[] = { 180u, 30u, 10u, 180u };
 static const uint16_t fl_range_nm[FL_RANGES] = {
-    2u, 5u, 10u, 25u, 50u, 100u
+    1u, 2u, 5u, 10u, 25u, 50u, 100u
 };
 static const char *const fl_ring_label[FL_RANGES][2] = {
-    { "1", "2 nm" }, { "2.5", "5 nm" }, { "5", "10 nm" }, { "12.5", "25 nm" },
-    { "25", "50 nm" }, { "50", "100 nm" }
+    { "0.5", "1 nm" }, { "1", "2 nm" }, { "2.5", "5 nm" }, { "5", "10 nm" },
+    { "12.5", "25 nm" }, { "25", "50 nm" }, { "50", "100 nm" }
 };
 
 /*---------------------------------------------------------------------------*/
@@ -169,6 +179,21 @@ static void fl_save(fl_app_t *st)
     }
 }
 
+/** @brief Return the digest of the tiles' address that a saved view has. */
+static uint32_t fl_map_server(const fl_app_t *st)
+{
+    return tiku_crc32(0u, st->tiles, strlen(st->tiles));
+}
+
+/** @brief Free the packed views. */
+static void fl_map_forget(fl_app_t *st)
+{
+    for (unsigned i = 0u; i < FL_RANGES; i++) {
+        free(st->packed[i].bytes);
+        st->packed[i].bytes = NULL;
+    }
+}
+
 /**
  * @brief Read the setting and the range, with the saved coordinates if they
  *        belong to the place. Return 1 if the setting changed.
@@ -176,6 +201,7 @@ static void fl_save(fl_app_t *st)
 static int fl_load(fl_app_t *st)
 {
     char setting[sizeof st->setting], code[12], country[40];
+    uint32_t server = fl_map_server(st);
     float nm;
 
     if (!wsdk_kv_read(FL_STORE_PATH, "place", setting, sizeof setting) ||
@@ -192,10 +218,8 @@ static int fl_load(fl_app_t *st)
     if (strcmp(setting, st->setting) == 0) return 0;
 
     memcpy(st->setting, setting, sizeof st->setting);
-    st->source = (uint8_t)fl_split_setting(st->setting, st->place,
-                                           sizeof st->place, st->url,
-                                           sizeof st->url, st->search,
-                                           sizeof st->search);
+    fl_split_setting(st);
+    if (fl_map_server(st) != server) fl_map_forget(st);
     if (st->place[0] == '\0') {
         wsdk_copy(st->place, sizeof st->place, FL_DEFAULT);
     }
@@ -210,6 +234,8 @@ static int fl_load(fl_app_t *st)
     st->rain.zoom = 0;
     st->frame_shown[0] = '\0';
     st->rain_sched.armed = 0u;
+    st->view_range = FL_RANGES;
+    st->map_refused = 0u;
     st->chosen[0] = '\0';
     st->name[0] = '\0';
     st->kind = (uint8_t)fl_split_postcode(st->place, code, sizeof code, country,
@@ -260,7 +286,7 @@ static int fl_sink(void *ctx, const uint8_t *data, size_t len)
     size_t room = (FL_BODY_CAP - 1u) - st->body_len;
 
     if (st->ask == FL_ASK_AIRCRAFT) return fl_reader_feed(&st->reader, data, len);
-    if (st->ask == FL_ASK_RAIN) {
+    if (st->ask == FL_ASK_RAIN || st->ask == FL_ASK_TILE) {
         if (!st->png || len > FL_PNG_CAP - st->png_len) {
             st->png_len = 0u;
             return 0;
@@ -387,7 +413,7 @@ static void fl_done(fl_app_t *st, int ok, unsigned status, int64_t now_us)
 }
 
 /*---------------------------------------------------------------------------*/
-/* RAIN REQUESTS                                                             */
+/* IMAGES                                                                    */
 /*---------------------------------------------------------------------------*/
 
 /** @brief Free the body of the image request. */
@@ -397,6 +423,297 @@ static void fl_drop_png(fl_app_t *st)
     st->png = NULL;
     st->png_len = 0u;
 }
+
+/** @brief Request an image. Return zero if the request cannot start. */
+static int fl_image_start(fl_app_t *st, fl_ask_t ask, const char *url)
+{
+    st->ask = (uint8_t)ask;
+    fl_drop_png(st);
+    st->png = malloc(FL_PNG_CAP);
+    return st->png && wnet_fetch_start(&st->core.fetch, url);
+}
+
+/**
+ * @brief Decode the image received, through a temporary file, and free its
+ *        body. Return zero if it is not a PNG of 256 by 256 pixels, the size
+ *        of the tiles and of the rain images.
+ */
+static int fl_image_read(fl_app_t *st, tiku_image_t *image)
+{
+    static const uint8_t head[] = {
+        137u, 'P', 'N', 'G', 13u, 10u, 26u, 10u, 0u, 0u, 0u, 13u, 'I', 'H',
+        'D', 'R', 0u, 0u, 1u, 0u, 0u, 0u, 1u, 0u
+    };
+    int ok = st->png && st->png_len >= sizeof head &&
+             memcmp(st->png, head, sizeof head) == 0;
+
+    _Static_assert(FL_RAIN_PX == 256 && FL_TILE_PX == 256, "size in head[]");
+    if (ok) {
+        ok = wsdk_write_file(FL_IMAGE_FILE, (const char *)st->png,
+                             st->png_len) == 0;
+        fl_drop_png(st);
+        ok = ok && tiku_image_load(WSDK_MAP_PATH(FL_IMAGE_FILE), image) ==
+                       TIKU_IMG_OK;
+        (void)unlink(WSDK_MAP_PATH(FL_IMAGE_FILE));
+    }
+    fl_drop_png(st);
+    return ok;
+}
+
+/*---------------------------------------------------------------------------*/
+/* MAP                                                                       */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Start of the first of the two files that keep a packed view. */
+typedef struct {
+    uint32_t magic;
+    int32_t  lat;    /**< Centre, in 1/10000 of a degree */
+    int32_t  lon;
+    uint32_t made;   /**< See fl_packed_t */
+    uint32_t server; /**< CRC-32 of the address of the tiles */
+    uint32_t len;    /**< Bytes after this start, in both files */
+    uint32_t crc;    /**< CRC-32 of those bytes */
+} fl_map_head_t;
+
+/** @brief Write the path of the first or the second file of a range's view. */
+static void fl_map_path(unsigned range, int second, char *out, size_t cap)
+{
+    snprintf(out, cap, FL_STORE_PATH "-map%u%s", (unsigned)fl_range_nm[range],
+             second ? "b" : "a");
+}
+
+/** @brief Remove the files of a range's view. */
+static void fl_map_remove(unsigned range)
+{
+    char path[48];
+
+    for (int second = 0; second < 2; second++) {
+        fl_map_path(range, second, path, sizeof path);
+        (void)unlink(WSDK_MAP_PATH(path));
+    }
+}
+
+/** @brief Read @p len bytes from a file. Return zero if it has fewer. */
+static int fl_read_all(int fd, void *out, size_t len)
+{
+    uint8_t *at = out;
+
+    while (len > 0u) {
+        ssize_t got = read(fd, at, len);
+        if (got <= 0) return 0;
+        at += got;
+        len -= (size_t)got;
+    }
+    return 1;
+}
+
+/**
+ * @brief Read the start of a range's saved view and, with @p bytes, the view
+ *        itself into new memory. Return zero if there is none that is whole.
+ */
+static int fl_map_open(unsigned range, fl_map_head_t *head, uint8_t **bytes)
+{
+    uint8_t *all = NULL;
+    char path[48];
+    uint32_t first;
+    int fd, ok;
+
+    fl_map_path(range, 0, path, sizeof path);
+    fd = open(WSDK_MAP_PATH(path), O_RDONLY);
+    if (fd < 0) return 0;
+    ok = fl_read_all(fd, head, sizeof *head) && head->magic == FL_MAP_MAGIC &&
+         head->len > 0u && head->len <= 2u * FL_MAP_PART - sizeof *head;
+    if (ok && bytes) {
+        first = FL_MAP_PART - (uint32_t)sizeof *head;
+        if (first > head->len) first = head->len;
+        all = malloc(head->len);
+        ok = all && fl_read_all(fd, all, first);
+        if (ok && first < head->len) {
+            (void)close(fd);
+            fl_map_path(range, 1, path, sizeof path);
+            fd = open(WSDK_MAP_PATH(path), O_RDONLY);
+            ok = fd >= 0 && fl_read_all(fd, all + first, head->len - first);
+        }
+        ok = ok && tiku_crc32(0u, all, head->len) == head->crc;
+        if (ok) *bytes = all;
+        else free(all);
+    }
+    if (fd >= 0) (void)close(fd);
+    return ok;
+}
+
+/** @brief Return a coordinate in 1/10000 of a degree. */
+static int32_t fl_units(float degrees)
+{
+    return (int32_t)(degrees * 10000.0f + (degrees < 0.0f ? -0.5f : 0.5f));
+}
+
+/**
+ * @brief Save the packed view of a range. The oldest of the others are
+ *        removed until all fit in FL_MAP_STORE, and files that do not read
+ *        back whole are removed.
+ */
+static void fl_map_save(const fl_app_t *st, unsigned range)
+{
+    const fl_packed_t *p = &st->packed[range];
+    fl_map_head_t head, other;
+    uint32_t first = FL_MAP_PART - (uint32_t)sizeof head, total;
+    uint8_t *part, *back = NULL;
+    unsigned oldest;
+    char path[48];
+    int ok;
+
+    fl_map_remove(range);
+    if (p->len > 2u * FL_MAP_PART - sizeof head) return;
+    do {
+        uint32_t made = UINT32_MAX;
+
+        oldest = FL_RANGES;
+        total = p->len;
+        for (unsigned i = 0u; i < FL_RANGES; i++) {
+            if (!fl_map_open(i, &other, NULL)) continue;
+            total += other.len;
+            if (other.made < made) {
+                made = other.made;
+                oldest = i;
+            }
+        }
+        if (total > FL_MAP_STORE && oldest < FL_RANGES) fl_map_remove(oldest);
+    } while (total > FL_MAP_STORE && oldest < FL_RANGES);
+
+    if (first > p->len) first = p->len;
+    head = (fl_map_head_t){ FL_MAP_MAGIC, fl_units(st->lat), fl_units(st->lon),
+                            p->made, fl_map_server(st), p->len,
+                            tiku_crc32(0u, p->bytes, p->len) };
+    part = malloc(sizeof head + first);
+    if (!part) return;
+    memcpy(part, &head, sizeof head);
+    memcpy(part + sizeof head, p->bytes, first);
+    fl_map_path(range, 0, path, sizeof path);
+    ok = wsdk_write_file(path, (const char *)part, sizeof head + first) == 0;
+    free(part);
+    if (ok && first < p->len) {
+        fl_map_path(range, 1, path, sizeof path);
+        ok = wsdk_write_file(path, (const char *)p->bytes + first,
+                             p->len - first) == 0;
+    }
+    if (!ok || !fl_map_open(range, &other, &back)) fl_map_remove(range);
+    free(back);
+}
+
+/** @brief Keep the view shown, packed, in memory and in the store. */
+static void fl_map_keep(fl_app_t *st)
+{
+    fl_packed_t *p = &st->packed[st->view_range];
+    uint8_t *room = malloc(sizeof st->map);
+    size_t len = room ? fl_map_pack(st->map, room, sizeof st->map) : 0u;
+
+    free(p->bytes);
+    p->bytes = len > 0u ? malloc(len) : NULL;
+    if (p->bytes) {
+        memcpy(p->bytes, room, len);
+        p->len = (uint32_t)len;
+        p->made = (uint32_t)time(NULL);
+        fl_map_save(st, st->view_range);
+    }
+    free(room);
+}
+
+/**
+ * @brief Take the range's view from memory or the store. Return zero if there
+ *        is none for this place from the server that the setting names.
+ */
+static int fl_map_find(fl_app_t *st, unsigned range)
+{
+    fl_packed_t *p = &st->packed[range];
+    fl_map_head_t head;
+    int32_t up, right;
+
+    if (p->bytes) return 1;
+    if (!fl_map_open(range, &head, NULL)) return 0;
+    up = head.lat - fl_units(st->lat);
+    right = head.lon - fl_units(st->lon);
+    if (up < -1 || up > 1 || right < -1 || right > 1 ||
+        head.server != fl_map_server(st) ||
+        !fl_map_open(range, &head, &p->bytes)) {
+        return 0;
+    }
+    p->len = head.len;
+    p->made = head.made;
+    return 1;
+}
+
+/**
+ * @brief Set the view to the place and the range, with the map that is kept
+ *        for them. Tiles are requested if there is none or it is old.
+ */
+static void fl_map_show(fl_app_t *st, int64_t now_us)
+{
+    int moved = st->view.lat != st->lat || st->view_lon != st->lon;
+    uint32_t now = (uint32_t)time(NULL);
+
+    if (!st->have_geo || (st->view_range == st->range && !moved)) return;
+    if (st->core.fetch.id != 0u && st->ask == FL_ASK_TILE) {
+        wnet_fetch_cancel(&st->core.fetch);
+    }
+    if (moved) fl_map_forget(st);
+    memset(st->map, 0, sizeof st->map);
+    st->rain_key = 0u;
+    st->tiles_done = 0u;
+    st->map_some = 0u;
+    st->view_range = st->range;
+    st->view_lon = st->lon;
+    fl_view_init(&st->view, st->lat, st->lon, fl_step(st));
+    st->map_ready = st->tiles[0] == '\0' || st->view.zoom == 0;
+    if (st->map_ready) return;
+    if (fl_map_find(st, st->range)) {
+        const fl_packed_t *p = &st->packed[st->range];
+        fl_map_unpack(p->bytes, p->len, st->map);
+        st->map_some = 1u;
+        st->map_ready = now < p->made || now - p->made < FL_MAP_AGE;
+    }
+    wnet_sched_now(&st->map_sched, now_us);
+    st->map_sched.due += FL_GAP;
+}
+
+/** @brief Request the next tile. Return zero if the request cannot start. */
+static int fl_map_start(fl_app_t *st)
+{
+    char url[192];
+
+    st->tile = fl_view_next(&st->view, st->tiles_done);
+    return st->tile >= 0 &&
+           fl_tile_url(&st->view, st->tile, st->tiles, url, sizeof url) &&
+           fl_image_start(st, FL_ASK_TILE, url);
+}
+
+/** @brief Take the finished tile, and keep the view after its last one. */
+static void fl_map_done(fl_app_t *st, int ok, unsigned status, int64_t now_us)
+{
+    tiku_image_t image = { 0 };
+
+    ok = ok && fl_image_read(st, &image);
+    fl_drop_png(st);
+    if (!ok) {
+        st->map_refused = (uint8_t)(status >= 400u && status < 500u);
+        wnet_sched_failed(&st->map_sched, now_us, 900u);
+        return;
+    }
+    fl_view_take(&st->view, st->tile, image.px, st->map);
+    tiku_image_free(&image);
+    st->tiles_done |= 1u << st->tile;
+    st->map_some = 1u;
+    wnet_sched_ok(&st->map_sched, now_us, 1u);
+    if (fl_view_next(&st->view, st->tiles_done) < 0) {
+        st->map_ready = 1u;
+        fl_map_keep(st);
+    }
+    wsdk_redraw(&st->core.win);
+}
+
+/*---------------------------------------------------------------------------*/
+/* RAIN REQUESTS                                                             */
+/*---------------------------------------------------------------------------*/
 
 /** @brief Return whether the newest frame at this zoom is not the one read. */
 static int fl_rain_wanted(const fl_app_t *st)
@@ -419,44 +736,24 @@ static int fl_rain_start(fl_app_t *st)
         st->body_len = 0u;
         return wnet_fetch_start(&st->core.fetch, FL_RAIN_INDEX);
     }
-    st->ask = FL_ASK_RAIN;
     st->rain_zoom = fl_need_zoom(st);
-    fl_drop_png(st);
-    st->png = malloc(FL_PNG_CAP);
-    if (!st->png) return 0;
     wnet_fmt_fixed(st->lat, 2, lat, sizeof lat);
     wnet_fmt_fixed(st->lon, 2, lon, sizeof lon);
     snprintf(url, sizeof url, "%s/%d/%d/%s/%s/2/1_0.png", st->frame, FL_RAIN_PX,
              st->rain_zoom, lat, lon);
-    return wnet_fetch_start(&st->core.fetch, url);
+    return fl_image_start(st, FL_ASK_RAIN, url);
 }
 
 /**
- * @brief Decode the image received into levels, through a temporary file.
- *        Return zero, with the levels unchanged, if it is not a PNG of the
- *        size requested.
+ * @brief Turn the image received into levels. Return zero, with the levels
+ *        unchanged, if it is no image of the size requested.
  */
 static int fl_rain_read(fl_app_t *st)
 {
-    static const uint8_t head[] = {
-        137u, 'P', 'N', 'G', 13u, 10u, 26u, 10u, 0u, 0u, 0u, 13u, 'I', 'H',
-        'D', 'R', 0u, 0u, FL_RAIN_PX >> 8, FL_RAIN_PX & 255, 0u, 0u,
-        FL_RAIN_PX >> 8, FL_RAIN_PX & 255
-    };
     tiku_image_t image = { 0 };
     char text[16];
-    int ok;
 
-    if (!st->png || st->png_len < sizeof head ||
-        memcmp(st->png, head, sizeof head) != 0) {
-        return 0;
-    }
-    ok = wsdk_write_file(FL_RAIN_FILE, (const char *)st->png, st->png_len) == 0;
-    fl_drop_png(st);
-    ok = ok && tiku_image_load(WSDK_MAP_PATH(FL_RAIN_FILE), &image) ==
-                   TIKU_IMG_OK;
-    (void)unlink(WSDK_MAP_PATH(FL_RAIN_FILE));
-    if (!ok) return 0;
+    if (!fl_image_read(st, &image)) return 0;
     fl_rain_convert(&st->rain, image.px);
     tiku_image_free(&image);
     /* The image is centred at the coordinates as they were sent. */
@@ -678,8 +975,11 @@ static tiku_rgb_t fl_dry(void)
     return tiku_rgb_mix(TIKU_C_DOC, wsdk_color(TIKU_RGB(0x0e, 0x74, 0x90)), 14u);
 }
 
-/** @brief Return the colour of a rain strength, 1 to FL_RAIN_CLASSES. */
-static tiku_rgb_t fl_rain_colour(unsigned strength)
+/**
+ * @brief Return the colour of a rain strength, 1 to FL_RAIN_CLASSES, over the
+ *        colour @p under.
+ */
+static tiku_rgb_t fl_rain_colour(unsigned strength, tiku_rgb_t under)
 {
     static const tiku_rgb_t rgb[FL_RAIN_CLASSES] = {
         TIKU_RGB(0x38, 0xbd, 0xf8), TIKU_RGB(0x02, 0x84, 0xc7),
@@ -689,60 +989,94 @@ static tiku_rgb_t fl_rain_colour(unsigned strength)
     static const uint8_t grey[FL_RAIN_CLASSES] = { 26u, 52u, 80u, 110u };
 
     if (tiku_theme_achromatic()) {
-        return tiku_rgb_mix(fl_dry(), TIKU_C_TEXT, grey[strength - 1u]);
+        return tiku_rgb_mix(under, TIKU_C_TEXT, grey[strength - 1u]);
     }
-    return tiku_rgb_mix(fl_dry(), rgb[strength - 1u], cover[strength - 1u]);
+    return tiku_rgb_mix(under, rgb[strength - 1u], cover[strength - 1u]);
 }
 
 /**
- * @brief Draw the rain into the pixels kept for the map, unless they show
- *        this frame, range and theme. Return zero without memory for them.
+ * @brief Return a colour of the map in the theme: as far from the card's
+ *        colour as it is from white on the tiles, with half of its hue.
  */
-static int fl_ground(fl_app_t *st)
+static tiku_rgb_t fl_map_ink(unsigned colour)
 {
-    tiku_rgb_t ink[FL_RAIN_CLASSES + 1];
+    uint32_t c = fl_map_rgb(colour);
+    int part[3] = { (int)(c >> 16), (int)(c >> 8 & 255u), (int)(c & 255u) };
+    int light = (299 * part[0] + 587 * part[1] + 114 * part[2]) / 1000;
+    tiku_rgb_t base = tiku_rgb_mix(TIKU_C_DOC, TIKU_C_TEXT,
+                                   (uint8_t)((255 - light) * 5 / 8));
+
+    if (tiku_theme_achromatic()) return base;
+    for (int i = 0; i < 3; i++) {
+        int v = (int)(base >> (16 - 8 * i) & 255u) + (part[i] - light) / 2;
+        part[i] = v < 0 ? 0 : v > 255 ? 255 : v;
+    }
+    return TIKU_RGB(part[0], part[1], part[2]);
+}
+
+/** @brief Set the rain of each pixel of the view, unless it is set already. */
+static void fl_rain_lay(fl_app_t *st)
+{
     uint8_t row[FL_MAP_W];
     float step = fl_step(st);
-    uint32_t key = 2166136261u;
+    uint32_t key = 1u + st->range + st->rain_serial * FL_RANGES;
 
-    ink[0] = fl_dry();
-    for (unsigned i = 1u; i <= FL_RAIN_CLASSES; i++) ink[i] = fl_rain_colour(i);
-    for (unsigned i = 0u; i <= FL_RAIN_CLASSES; i++) {
-        key = (key ^ ink[i]) * 16777619u;
-    }
-    key = (key ^ st->rain_serial) * 16777619u;
-    key = (key ^ st->range) * 16777619u;
-    if (st->ground.px && key == st->ground_key) return 1;
-    if (!st->ground.px) {
-        st->ground.px = malloc((size_t)FL_MAP_W * FL_MAP_H *
-                               sizeof *st->ground.px);
-        if (!st->ground.px) return 0;
-        st->ground.w = FL_MAP_W;
-        st->ground.h = FL_MAP_H;
-    }
-    st->ground_key = key;
+    if (key == st->rain_key) return;
+    st->rain_key = key;
     st->wet = 0u;
     for (int y = 0; y < FL_MAP_H; y++) {
-        uint32_t *out = st->ground.px + (size_t)y * FL_MAP_W;
+        uint8_t *out = st->map + (size_t)y * FL_MAP_W;
         fl_rain_row(&st->rain, st->lat, st->lon,
                     (float)(FL_MAP_H / 2 - y) * step,
                     (float)-(FL_MAP_W / 2) * step, step, FL_MAP_W, row);
         for (int x = 0; x < FL_MAP_W; x++) {
             unsigned strength = fl_rain_class(row[x]);
             st->wet += strength != 0u;
-            out[x] = 0xff000000u | ink[strength];
+            out[x] = (uint8_t)((out[x] & (FL_MAP_COLOUR | FL_MAP_KNOWN)) |
+                               strength << FL_MAP_RAIN);
         }
     }
-    return 1;
 }
 
-/** @brief Draw a text of the map, with an edge around it if there is rain. */
+/** @brief Draw the map and the rain, or an even ground without them. */
+static void fl_draw_ground(tiku_surface_t *s, fl_app_t *st, tiku_rect_t r)
+{
+    tiku_rgb_t ink[(FL_RAIN_CLASSES + 1) << FL_MAP_RAIN];
+    uint32_t line[FL_MAP_W];
+    tiku_image_t image = { .px = line, .w = FL_MAP_W, .h = 1 };
+    int rain = fl_rain_drawn(st), map = fl_map_drawn(st);
+
+    if (!rain && !map) {
+        tiku_fill(s, r, fl_dry());
+        return;
+    }
+    if (rain) fl_rain_lay(st);
+    for (unsigned i = 0u; i < sizeof ink / sizeof ink[0]; i++) {
+        unsigned strength = i >> FL_MAP_RAIN;
+        tiku_rgb_t c = map && (i & FL_MAP_KNOWN) ? fl_map_ink(i) : fl_dry();
+        if (rain && strength != 0u) c = fl_rain_colour(strength, c);
+        ink[i] = 0xff000000u | c;
+    }
+    for (int y = 0; y < FL_MAP_H; y++) {
+        const uint8_t *in = st->map + (size_t)y * FL_MAP_W;
+        for (int x = 0; x < FL_MAP_W; x++) line[x] = ink[in[x]];
+        tiku_paint_image(s, &image, (tiku_rect_t){ r.x, r.y + y, r.w, 1 }, r);
+    }
+}
+
+/** @brief Return whether marks and texts need an edge to stand out. */
+static int fl_busy(const fl_app_t *st)
+{
+    return fl_map_drawn(st) || (fl_rain_drawn(st) && st->wet != 0u);
+}
+
+/** @brief Draw a text of the map, with an edge around it if it needs one. */
 static void fl_label(tiku_surface_t *s, const fl_app_t *st, int x, int y,
                      const char *text, tiku_rgb_t ink)
 {
     const tiku_font_t *sf = wsdk_small_font();
 
-    if (fl_rain_drawn(st) && st->wet != 0u) {
+    if (fl_busy(st)) {
         for (int i = 0; i < 9; i++) {
             if (i != 4) wsdk_text(s, sf, x + i % 3 - 1, y + i / 3 - 1, text,
                                   fl_dry());
@@ -752,7 +1086,7 @@ static void fl_label(tiku_surface_t *s, const fl_app_t *st, int x, int y,
 }
 
 /**
- * @brief Draw the ground with the rain, the rings and their labels.
+ * @brief Draw the ground, the rings, their labels and the map's credit.
  *        @p used receives the FL_FIXED rectangles that the labels cover.
  */
 static void fl_draw_map(tiku_surface_t *s, fl_app_t *st, const fl_layout_t *l,
@@ -761,27 +1095,34 @@ static void fl_draw_map(tiku_surface_t *s, fl_app_t *st, const fl_layout_t *l,
     const tiku_font_t *sf = wsdk_small_font();
     tiku_rgb_t ring = tiku_rgb_mix(TIKU_C_DOC, accent, 110u);
     tiku_rgb_t cross = tiku_rgb_mix(TIKU_C_DOC, accent, 60u);
-    const char *text[FL_FIXED] = { "N", fl_ring_label[st->range][0],
-                                   fl_ring_label[st->range][1] };
+    const char *text[FL_FIXED] = {
+        "N", fl_ring_label[st->range][0], fl_ring_label[st->range][1],
+        fl_map_drawn(st) ? "\xc2\xa9 OpenStreetMap contributors" : ""
+    };
 
-    if (fl_rain_drawn(st) && fl_ground(st)) {
-        tiku_paint_image(s, &st->ground, l->map, l->map);
-    } else {
-        tiku_fill(s, l->map, fl_dry());
-    }
+    fl_draw_ground(s, st, l->map);
     tiku_hline(s, l->map.x, l->cy, l->map.w, cross);
     tiku_line(s, l->cx, l->map.y, l->cx, l->map.y + l->map.h - 1, 1, cross);
     for (int i = 1; i <= 2; i++) {
         int r = FL_RADIUS * i / 2;
         tiku_ring_arc(s, l->cx, l->cy, r, r - 1, 1000, ring);
     }
-    tiku_fill_circle(s, l->cx, l->cy, 2, TIKU_C_TEXT);
+    if (fl_map_drawn(st)) {
+        tiku_fill_circle(s, l->cx, l->cy, 6, fl_dry());
+        tiku_fill_circle(s, l->cx, l->cy, 4, TIKU_C_TEXT);
+    } else {
+        tiku_fill_circle(s, l->cx, l->cy, 2, TIKU_C_TEXT);
+    }
     for (int i = 0; i < FL_FIXED; i++) {
         int w = tiku_text_width(sf, text[i]);
-        used[i] = (tiku_rect_t){ i == 0 ? l->cx - w / 2 : l->cx + 3,
+        used[i] = (tiku_rect_t){ i == 0 ? l->cx - w / 2 : l->cx - 3 - w,
                                  i == 0 ? l->map.y + 3
                                         : l->cy + FL_RADIUS * i / 2 - sf->height,
                                  w, sf->height };
+        if (i == FL_FIXED - 1) {
+            used[i].x = l->map.x + l->map.w - 3 - w;
+            used[i].y = l->map.y + l->map.h - 2 - sf->height;
+        }
         fl_label(s, st, used[i].x, used[i].y, text[i],
                  tiku_dim(TIKU_C_TEXT, TIKU_C_DOC));
     }
@@ -792,6 +1133,8 @@ static void fl_draw_map(tiku_surface_t *s, fl_app_t *st, const fl_layout_t *l,
  *        name that would cover a label of the map or another name. The
  *        chosen aircraft's name may cover marks. @p used holds the FL_FIXED
  *        rectangles of the map and has room for FL_NAMES more.
+ *
+ * Over a map, whose own names are grey, all have the ink of the chosen one.
  */
 static void fl_draw_names(tiku_surface_t *s, const fl_app_t *st,
                           const fl_layout_t *l, const fl_mark_t *marks,
@@ -828,8 +1171,9 @@ static void fl_draw_names(tiku_surface_t *s, const fl_app_t *st,
                 if (!clear) continue;
                 used[full++] = r;
                 fl_label(s, st, r.x, r.y, name,
-                         chosen ? TIKU_C_TEXT
-                                : tiku_dim(TIKU_C_TEXT, TIKU_C_DOC));
+                         chosen || fl_map_drawn(st)
+                             ? TIKU_C_TEXT
+                             : tiku_dim(TIKU_C_TEXT, TIKU_C_DOC));
                 break;
             }
         }
@@ -923,7 +1267,7 @@ static void fl_draw_legend(tiku_surface_t *s, const fl_app_t *st,
         int x = l->rain.x + i * l->rain.w / FL_RAIN_CLASSES;
         int end = l->rain.x + (i + 1) * l->rain.w / FL_RAIN_CLASSES;
         tiku_fill(s, (tiku_rect_t){ x, y, end - x, 9 },
-                  fl_rain_colour((unsigned)i + 1u));
+                  fl_rain_colour((unsigned)i + 1u, fl_dry()));
     }
     wsdk_text(s, sf, l->rain.x, y + 10, "Light", quiet);
     wsdk_text_right(s, sf, (tiku_rect_t){ l->rain.x, y + 10, l->rain.w,
@@ -992,7 +1336,7 @@ static void fl_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     fl_draw_map(s, st, &l, accent, used);
     fl_draw_names(s, st, &l, marks, count, used);
     for (unsigned i = count; i-- > 0u;) {
-        if (fl_rain_drawn(st) && st->wet != 0u) {
+        if (fl_busy(st)) {
             fl_draw_mark(s, &marks[i], fl_dry(), 2);
         }
         fl_draw_mark(s, &marks[i], fl_colour(st, marks[i].air), 0);
@@ -1023,13 +1367,14 @@ static void fl_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 /*---------------------------------------------------------------------------*/
 
 /**
- * @brief Show another range, and request the rain image that covers it and
- *        the aircraft it adds unless the service has refused those.
+ * @brief Show another range, and request its map, the rain image that covers
+ *        it and the aircraft it adds unless the service has refused those.
  */
 static void fl_set_range(fl_app_t *st, unsigned range)
 {
     st->range = (uint8_t)range;
     fl_save(st);
+    fl_map_show(st, st->core.last_poll_us);
     if (st->have_air && fl_need_nm(st) > st->loaded_nm && !st->limited &&
         st->source != FL_SRC_URL) {
         wnet_sched_now(&st->core.sched, st->core.last_poll_us);
@@ -1075,6 +1420,8 @@ static int fl_event(void *state, const tiku_event_t *ev)
     if (wsdk_common_event(&st->core.win, ev)) return 1;
     if (wnet_sync_event(&l.frame, ev, &st->core.sync_pressed, &st->core.win)) {
         st->answered = 0u;
+        st->map_refused = 0u;
+        wnet_sched_now(&st->map_sched, st->core.last_poll_us);
         wnet_sched_now(&st->core.sched, st->core.last_poll_us);
     }
     if (ev->type == TIKU_EVENT_POINTER_DOWN && ev->button == 1u) {
@@ -1127,21 +1474,25 @@ static void fl_pump(fl_app_t *st, int64_t now_us)
     wnet_core_t *c = &st->core;
     uint32_t id = c->fetch.id;
     int rain = st->ask == FL_ASK_FRAME || st->ask == FL_ASK_RAIN;
+    int tile = st->ask == FL_ASK_TILE;
     wnet_result_t res = wnet_fetch_pump(&c->fetch, fl_sink, st);
 
     if (res == WNET_LOST) {
-        wnet_sched_lost(rain ? &st->rain_sched : &c->sched, now_us);
+        wnet_sched_lost(rain ? &st->rain_sched
+                             : tile ? &st->map_sched : &c->sched, now_us);
     } else if (res == WNET_OK || res == WNET_FAILED) {
         tiku_app_http_status_t hs;
         tiku_app_http_poll(id, &hs);
         if (rain) fl_rain_done(st, res == WNET_OK, now_us);
+        else if (tile) fl_map_done(st, res == WNET_OK, hs.status_code, now_us);
         else fl_done(st, res == WNET_OK, hs.status_code, now_us);
     }
 }
 
 /**
- * @brief Start the request that is due. The rain follows the first attempt
- *        for the aircraft, and they come first whenever both are due.
+ * @brief Start the request that is due. The map and then the rain follow the
+ *        first attempt for the aircraft, which come first whenever they are
+ *        due.
  */
 static void fl_request(fl_app_t *st, int64_t now_us)
 {
@@ -1154,6 +1505,14 @@ static void fl_request(fl_app_t *st, int64_t now_us)
             wnet_sched_failed(&c->sched, now_us, fl_refresh[st->source]);
         }
     } else if (st->have_geo && (c->sched.synced || c->sched.failed)) {
+        if (!st->map_ready && !st->map_refused &&
+            wnet_sched_due(&st->map_sched, now_us)) {
+            if (!fl_map_start(st)) {
+                fl_drop_png(st);
+                wnet_sched_failed(&st->map_sched, now_us, 900u);
+            }
+            return;
+        }
         if (!st->rain_sched.armed) {
             wnet_sched_first(&st->rain_sched, now_us, FL_SLOT);
             wnet_sched_now(&st->rain_sched, now_us);
@@ -1179,6 +1538,7 @@ static void fl_tick(void *state, int64_t now_us)
         wnet_sched_now(&c->sched, now_us);
         wsdk_redraw(&c->win);
     }
+    fl_map_show(st, now_us);
     if (c->fetch.id != 0u) fl_pump(st, now_us);
     else fl_request(st, now_us);
     fl_follow(st, now_us);
@@ -1193,7 +1553,7 @@ static void fl_stop(void *state)
     if (!st) return;
     wnet_core_stop(&st->core);
     fl_drop_png(st);
-    free(st->ground.px);
+    fl_map_forget(st);
     free(st);
 }
 
@@ -1204,6 +1564,7 @@ static int fl_open(void **state, const tiku_app_services_t *services)
 
     if (!st) return -1;
     st->pressed = -1;
+    st->view_range = FL_RANGES;
     (void)fl_load(st);
     snprintf(st->core.status, sizeof st->core.status, "Saved");
     if (wsdk_open(&st->core.win, services, "Flights", FL_W, FL_H, 0, fl_paint,

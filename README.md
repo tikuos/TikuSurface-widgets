@@ -57,7 +57,7 @@ its file under `/data/ts/`, which Settings edits.
 | Widget | Setting | Service |
 | --- | --- | --- |
 | Air & UV | `place`: a name, or `latitude,longitude` in degrees | Open-Meteo geocoding, air quality and forecast |
-| Flights | `place`: as for Air & UV, then optionally `;` and a source | Open-Meteo geocoding, and adsb.lol, adsb.fi or a receiver |
+| Flights | `place`: as for Air & UV, then optionally `;` and a source | Open-Meteo geocoding, RainViewer, and adsb.lol, adsb.fi or a receiver |
 | Papers | `cats`: up to four arXiv categories | arXiv query interface |
 | Podcast | `url`: the address of an RSS feed | that feed |
 | Quakes | `feed`: the name of a summary feed, such as `4.5_day` | US Geological Survey earthquake feeds |
@@ -81,13 +81,22 @@ uncompressed reply and gives a request 20 s.
 
 ### Flights
 
-Flights draws the airborne aircraft within 10, 25, 50 or 100 nautical miles
-of a place, with north up. Marks point along the reported track and move
+Flights is a map of the airborne aircraft around a place, with north up. The
+place is at the centre of the largest ring, whose radius is the chosen range:
+10, 25, 50 or 100 nautical miles. The map is wider than the ring and shows
+the aircraft out to its edges. Marks point along the reported track and move
 between refreshes at the reported speed, for at most 300 s. A mark's colour
 gives the altitude; the squawk codes 7500, 7600 and 7700 are red. The Mono
 theme has four greys for the altitude, darkest below 5,000 feet, and does
-not mark those codes. The lines under the scope describe the aircraft that
-was tapped, or the nearest one.
+not mark those codes. The lines at the right describe the aircraft that was
+tapped, or the nearest one.
+
+The ground of the map is the rain radar of
+[RainViewer](https://www.rainviewer.com/), in four strengths from 15, 25, 35
+and 45 dBZ. The line above their key gives the age of the frame; a frame is
+drawn for an hour after its time. RainViewer needs no key and offers its
+interface for personal and educational use. The widget requests no image for
+a place more than 80 degrees north or south.
 
 | `place` | Source | Refresh |
 | --- | --- | --- |
@@ -99,9 +108,15 @@ adsb.lol accepts 500 requests a day from one address without a key; the
 widget makes 457 a day, one more for each press of Sync and for each change
 to a range that is not loaded. After a refusal with status 429 it waits
 16 minutes. The request carries the place rounded to 0.01 degree and the
-range with a margin for the aircraft that arrive before the next refresh.
-[flights.h](flights/flights.h) reads the reply as it arrives and keeps the
-160 nearest aircraft.
+distance to the corners of the map, with a margin for the aircraft that
+arrive before the next refresh. [flights.h](flights/flights.h) reads the
+reply as it arrives and keeps the 256 nearest aircraft.
+
+The widget reads RainViewer's list of frames every 5 minutes. It requests an
+image of 256 by 256 pixels for each new frame, every 10 minutes, and when a
+range needs another scale; that request carries the same rounded place.
+[flights_rain.h](flights/flights_rain.h) turns the image's colours back into
+echo strengths and samples them at the scale of the map.
 
 ## Add a widget
 

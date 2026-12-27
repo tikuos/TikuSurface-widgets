@@ -558,6 +558,78 @@ static const char mock_aircraft_later[] =
     "{\"ac\":[{\"hex\":\"aa0001\",\"flight\":\"TEST01  \","
     "\"alt_baro\":21000,\"lat\":10.366667,\"lon\":20.0}],\"total\":1}";
 
+/* RainViewer's index, with frames in the order of their time. The newest
+ * was made 480 s before the index. */
+static const char mock_frames[] =
+    "{\"version\":\"2.0\",\"generated\":1798366080,"
+    "\"host\":\"https://tilecache.rainviewer.com\",\"radar\":{\"past\":["
+    "{\"time\":1798365000,\"path\":\"/v2/radar/ec262e2c9024\"},"
+    "{\"time\":1798365600,\"path\":\"/v2/radar/38153e241ee2\"}],"
+    "\"nowcast\":[{\"time\":1798366200,\"path\":\"/v2/radar/nowcast_1\"}]},"
+    "\"satellite\":{\"infrared\":[]}}";
+
+/*
+ * A radar image of 256 by 256 pixels with these squares, by their first and
+ * last column and row: 20 dBZ at 20-80, 160-220 around 30 dBZ at 40-60,
+ * 180-200; 45 dBZ at 168-180, 91-103; 39 dBZ at 200-220, 120-140; 5 dBZ at
+ * 100-140, 60-80; and a colour that the service does not use at 190-200,
+ * 60-70. The rest is transparent.
+ */
+static const unsigned char mock_rain_png[] = {
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x5c, 0x72, 0xa8, 0x66, 0x00, 0x00, 0x02,
+    0x35, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0xed, 0xdc, 0x41, 0x0d, 0x80,
+    0x30, 0x10, 0x45, 0xc1, 0xd5, 0x80, 0x16, 0x24, 0x60, 0x01, 0x14, 0x60,
+    0x00, 0x17, 0x3d, 0x63, 0x01, 0x11, 0xd8, 0xc1, 0xc9, 0x62, 0x01, 0x92,
+    0x1e, 0xa0, 0x9d, 0x49, 0xbe, 0x81, 0x4d, 0xf3, 0x8e, 0x8d, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xba, 0xb2,
+    0x97, 0x6d, 0xfd, 0xfa, 0x5a, 0xb8, 0xf3, 0x30, 0x2e, 0xf9, 0x74, 0x5e,
+    0x25, 0x02, 0x20, 0x00, 0x20, 0x00, 0x02, 0x00, 0x02, 0x20, 0x00, 0x20,
+    0x00, 0x02, 0x00, 0x02, 0x20, 0x00, 0x20, 0x00, 0x02, 0x00, 0x02, 0x20,
+    0x00, 0x20, 0x00, 0x02, 0x00, 0x02, 0x20, 0x00, 0x20, 0x00, 0x02, 0x00,
+    0x02, 0x00, 0x08, 0x00, 0x20, 0x00, 0x80, 0x00, 0x00, 0x02, 0x00, 0x08,
+    0x00, 0x08, 0x80, 0x00, 0x80, 0x00, 0x08, 0x00, 0x08, 0x80, 0x00, 0x80,
+    0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0xf0, 0x13, 0x39, 0x45, 0xbe, 0x9d, 0xab, 0x81, 0x00, 0x00, 0x02,
+    0x00, 0x08, 0x00, 0x20, 0x00, 0x80, 0x00, 0x00, 0x02, 0x00, 0x08, 0x00,
+    0x20, 0x00, 0x80, 0x00, 0x00, 0x02, 0x00, 0x08, 0x00, 0x20, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0xc0, 0x07, 0xe4, 0x19, 0x59, 0x7b, 0xae, 0x0a, 0x02,
+    0x00, 0x08, 0x00, 0x20, 0x00, 0x80, 0x00, 0x00, 0x02, 0x00, 0x08, 0x00,
+    0x20, 0x00, 0x80, 0x00, 0x00, 0x02, 0x00, 0x08, 0x00, 0x20, 0x00, 0x80,
+    0x00, 0x00, 0x02, 0x00, 0x08, 0x00, 0x20, 0x00, 0x80, 0x00, 0x00, 0x02,
+    0x00, 0x08, 0x00, 0x20, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x8d, 0x39, 0xae, 0xec, 0x6e, 0x80, 0x00, 0x00, 0x02, 0x00,
+    0x02, 0x20, 0x00, 0x20, 0x00, 0x02, 0x00, 0x02, 0x20, 0x00, 0x20, 0x00,
+    0x02, 0x00, 0x02, 0x20, 0x00, 0x20, 0x00, 0x02, 0x00, 0x02, 0x20, 0x00,
+    0x20, 0x00, 0x02, 0x00, 0x02, 0x20, 0x00, 0x20, 0x00, 0x02, 0x00, 0x02,
+    0x20, 0x00, 0x20, 0x00, 0x02, 0x00, 0x02, 0x20, 0x00, 0x20, 0x00, 0x02,
+    0x00, 0x02, 0x20, 0x00, 0x20, 0x00, 0x02, 0x00, 0x02, 0x20, 0x00, 0xd0,
+    0x62, 0x00, 0xe6, 0x52, 0x7f, 0x02, 0x00, 0x02, 0x20, 0x00, 0x20, 0x00,
+    0x02, 0x00, 0x02, 0x20, 0x00, 0x20, 0x00, 0x02, 0x00, 0x02, 0x20, 0x00,
+    0x20, 0x00, 0x02, 0x00, 0x02, 0x20, 0x00, 0x20, 0x00, 0x02, 0x00, 0x02,
+    0x20, 0x00, 0x20, 0x00, 0x02, 0x00, 0x02, 0x20, 0x00, 0x20, 0x00, 0x80,
+    0x00, 0x80, 0x00, 0x08, 0x00, 0x08, 0x80, 0x00, 0x80, 0x00, 0x08, 0x00,
+    0x08, 0x80, 0x00, 0x80, 0x00, 0x08, 0x00, 0x08, 0x80, 0x00, 0x80, 0x00,
+    0x08, 0x00, 0x08, 0x80, 0x5f, 0x81, 0x41, 0x00, 0x04, 0x00, 0x04, 0x40,
+    0x00, 0x40, 0x00, 0x04, 0x00, 0x04, 0x40, 0x00, 0x40, 0x00, 0x04, 0x00,
+    0x04, 0x40, 0x00, 0x40, 0x00, 0x04, 0x00, 0x04, 0x40, 0x00, 0x40, 0x00,
+    0x04, 0x00, 0x04, 0x40, 0x00, 0x40, 0x00, 0x04, 0x00, 0x04, 0x40, 0x00,
+    0x40, 0x00, 0x04, 0x00, 0x04, 0x40, 0x00, 0x40, 0x00, 0x04, 0x00, 0x04,
+    0x40, 0x00, 0x40, 0x00, 0x04, 0x00, 0x04, 0x40, 0x00, 0x40, 0x00, 0x04,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xa0,
+    0x6f, 0x37, 0x64, 0x4d, 0xc2, 0xe2, 0x2a, 0xde, 0x1e, 0x7e, 0x00, 0x00,
+    0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82
+};
+
 typedef struct {
     uint32_t    id;
     const char *body;
@@ -572,6 +644,16 @@ typedef struct {
     int         ecb_day2;    /**< Serve the second day's reference file */
     const char *aircraft;    /**< Aircraft reply served, or NULL for the first */
     char        last_url[320];
+    int         rain_seen;   /**< Requests to RainViewer, not in reqs_seen */
+    int         rain_index_seen;
+    int         rain_off;    /**< Refuse RainViewer's requests with 503 */
+    int         rain_lose;   /**< RainViewer's requests to replace */
+    const char *frames;      /**< Index served, or NULL for the first */
+    const void *rain_body;   /**< Image served, or NULL for the first */
+    size_t      rain_len;
+    int         rain_now;    /**< The open request is RainViewer's */
+    int         rain_early;  /**< RainViewer's request came before any other */
+    char        rain_url[320];
 } mock_http_t;
 
 static mock_http_t mhttp;
@@ -580,6 +662,8 @@ static mock_http_t mhttp;
 static uint32_t mock_http_begin(const char *url, int stream)
 {
     const char *payload = NULL;
+    size_t len = 0u;
+    int rain = 0;
 
     if (!url) return 0u;
     if (strstr(url, "nominatim.openstreetmap.org")) payload = mock_nominatim;
@@ -606,15 +690,36 @@ static uint32_t mock_http_begin(const char *url, int stream)
         payload = mhttp.aircraft ? mhttp.aircraft : mock_aircraft;
     }
     else if (strstr(url, "/aircraft.json")) payload = mock_receiver;
+    else if (strstr(url, "api.rainviewer.com/public/weather-maps.json")) {
+        payload = mhttp.frames ? mhttp.frames : mock_frames;
+        rain = 1;
+        mhttp.rain_index_seen++;
+    } else if (strstr(url, "tilecache.rainviewer.com/v2/radar/")) {
+        payload = mhttp.rain_body ? mhttp.rain_body
+                                  : (const char *)mock_rain_png;
+        len = mhttp.rain_body ? mhttp.rain_len : sizeof mock_rain_png;
+        rain = 1;
+    }
     else return 0u;
-    snprintf(mhttp.last_url, sizeof mhttp.last_url, "%s", url);
+    if (rain) snprintf(mhttp.rain_url, sizeof mhttp.rain_url, "%s", url);
+    else snprintf(mhttp.last_url, sizeof mhttp.last_url, "%s", url);
 
     mhttp.id++;
     mhttp.body = payload;
-    mhttp.len = strlen(payload);
+    mhttp.len = len ? len : strlen(payload);
     mhttp.off = 0u;
     mhttp.stream = stream;
     mhttp.active = 1;
+    mhttp.rain_now = rain;
+    if (rain) {
+        mhttp.rain_seen++;
+        if (mhttp.reqs_seen == 0) mhttp.rain_early = 1;
+        if (mhttp.rain_lose > 0) {
+            mhttp.rain_lose--;
+            mhttp.active = 0;
+        }
+        return mhttp.id;
+    }
     mhttp.reqs_seen++;
     if (mhttp.lose > 0 || mhttp.reqs_seen == mhttp.lose_at) {
         /* A later request has taken this one's place: its owner reads IDLE. */
@@ -662,7 +767,8 @@ void tiku_app_http_poll(uint32_t id, tiku_app_http_status_t *out)
         return;
     }
     out->req_id = id;
-    out->status_code = mhttp.status ? (uint16_t)mhttp.status : 200u;
+    out->status_code = mhttp.rain_now ? (mhttp.rain_off ? 503u : 200u)
+                     : mhttp.status ? (uint16_t)mhttp.status : 200u;
     out->body_len = (uint32_t)mhttp.len;
     out->avail_bytes = (uint32_t)(mhttp.len - mhttp.off);
     out->state = (mhttp.off >= mhttp.len)
@@ -1652,10 +1758,10 @@ static void test_flights_reader(void)
             sum += full.row[i].north;
         }
         CHECK(near_to(sum, 0.5f * (float)FL_ROWS * (float)(FL_ROWS + 1u), 0.5f));
-        CHECK(fl_table_short(&full, FL_ROWS));
-        CHECK(!fl_table_short(&full, FL_ROWS - 1u));
+        CHECK(fl_table_short(&full, (float)FL_ROWS + 1.0f));
+        CHECK(!fl_table_short(&full, (float)FL_ROWS - 1.0f));
         full.more = 0u;
-        CHECK(!fl_table_short(&full, FL_ROWS));
+        CHECK(!fl_table_short(&full, (float)FL_ROWS + 1.0f));
     }
 }
 
@@ -1740,20 +1846,20 @@ static fl_app_t *start_flights(const char *store, w_host_t *hc,
     return state;
 }
 
-/** @brief Tap the scope at a position given in nautical miles. */
-static void tap_scope(fl_app_t *w, float east, float north)
+/** @brief Tap the map at a position given in nautical miles. */
+static void tap_map(fl_app_t *w, float east, float north)
 {
     static const float nm[FL_RANGES] = { 10.0f, 25.0f, 50.0f, 100.0f };
-    float scale = 104.0f / nm[w->range];
+    float scale = 144.0f / nm[w->range];
 
-    send_click(&widget_flights_app, w, 148 + (int)(east * scale),
-               178 - (int)(north * scale));
+    send_click(&widget_flights_app, w, 207 + (int)(east * scale),
+               221 - (int)(north * scale));
 }
 
 /** @brief Tap one of the four ranges. */
 static void tap_range(fl_app_t *w, int index)
 {
-    send_click(&widget_flights_app, w, 18 + 65 * index + 32, 178 + 104 + 7 + 12);
+    send_click(&widget_flights_app, w, 409 + 41 * index + 20, 212);
 }
 
 /** @brief Return the ticks of 200 ms from tick @p t to the next attempt. */
@@ -1773,10 +1879,10 @@ static void test_flights(const char *preview_dir)
     int t, redraws;
 
     w = start_flights("place=10.004,20.004\n", &hc, &svcs, &t);
-    CHECK(hc.surf.w == 296 && hc.place_hint == TIKU_APP_PLACE_NOTE);
+    CHECK(hc.surf.w == 592 && hc.surf.h == 384 && hc.place_hint == TIKU_APP_PLACE_NOTE);
     CHECK(mhttp.reqs_seen == 1 && w->have_air);
     CHECK(strcmp(mhttp.last_url,
-                 "https://api.adsb.lol/v2/point/10.00/20.00/76") == 0);
+                 "https://api.adsb.lol/v2/point/10.00/20.00/110") == 0);
     CHECK(w->table[w->live].count == 4u);
     save_previews(&hc, preview_dir, "flights");
 
@@ -1790,13 +1896,13 @@ static void test_flights(const char *preview_dir)
         fl_where(&w->table[w->live].row[0], since, &east, &north);
         CHECK(east > 5.0f && near_to(east, since / 10.0f, 0.3f));
         /* A tap where the aircraft is now chooses it, one where the reply
-         * placed it does not, and one on the empty disc clears the choice. */
-        tap_scope(w, east, north);
+         * placed it does not, and one on an empty place clears the choice. */
+        tap_map(w, east, north);
         CHECK(strcmp(w->chosen, "aa0001") == 0);
-        tap_scope(w, -20.0f, 30.0f);
+        tap_map(w, -20.0f, 30.0f);
         CHECK(w->chosen[0] == '\0');
     }
-    tap_scope(w, 5.9f, -6.0f);
+    tap_map(w, 5.9f, -6.0f);
     CHECK(strcmp(w->chosen, "aa0002") == 0);
     save_previews(&hc, preview_dir, "flights_chosen");
 
@@ -1820,7 +1926,7 @@ static void test_flights(const char *preview_dir)
     tap_range(w, 3);
     run_ticks(app, w, &t, 60);
     CHECK(w->range == 3u && mhttp.reqs_seen == 3);
-    CHECK(strstr(mhttp.last_url, "/10.00/20.00/126") != NULL);
+    CHECK(strstr(mhttp.last_url, "/10.00/20.00/193") != NULL);
 
     /* A larger range tapped while a request is open is requested next. */
     tap_range(w, 0);
@@ -1832,10 +1938,10 @@ static void test_flights(const char *preview_dir)
     click_sync(app, w, &hc);
     app->tick(w, (int64_t)++t * 200000LL);
     CHECK(w->core.fetch.id != 0u && mhttp.reqs_seen == 5);
-    CHECK(strstr(mhttp.last_url, "/10.00/20.00/36") != NULL);
+    CHECK(strstr(mhttp.last_url, "/10.00/20.00/43") != NULL);
     tap_range(w, 2);
     run_ticks(app, w, &t, 60);
-    CHECK(mhttp.reqs_seen == 6 && w->loaded_nm == 76);
+    CHECK(mhttp.reqs_seen == 6 && w->loaded_nm == 110);
 
     /* A reply that is cut short leaves the table as it was. */
     mhttp.aircraft = "{\"ac\":[{\"hex\":\"aa0001\",\"lat\":10,\"lon\":20}";
@@ -1918,68 +2024,93 @@ static void save_mono(w_host_t *hc, const char *preview_dir, const char *name)
     save_ppm(&hc->surf, p);
 }
 
+/** @brief Return the pixel of a drawing at a position. */
+static tiku_rgb_t pixel(const w_host_t *hc, int x, int y)
+{
+    return hc->surf.px[y * hc->surf.stride + x] & 0xffffffu;
+}
+
+/** @brief Return the colour of a rain strength, 1 to 4, in the legend. */
+static tiku_rgb_t rain_swatch(const w_host_t *hc, int strength)
+{
+    return pixel(hc, 409 + (strength - 1) * 165 / 4 + 20, 303);
+}
+
 /**
- * @brief Compare the drawing with an empty scope: a callsign stays off the
- *        altitude legend, and a ring marks the aircraft that is described.
+ * @brief Compare the drawing with an empty map: a callsign stays off the
+ *        ring's label, and a ring marks the aircraft that is described.
  */
 static void test_flights_drawing(const char *preview_dir)
 {
-    /* CROWDED is 60 pixels left of the centre and 82 below it, with the
-     * legend on its left and the second aircraft on its right. */
+    /* CROWDED is 10 pixels left of the centre and 137 below it, beside the
+     * label of the outer ring; SECOND is 60 right of it and 82 below;
+     * OUTSIDE is 192 right of it, three past the last column of the map. */
     static const char corner[] =
         "{\"ac\":[{\"hex\":\"dd0001\",\"flight\":\"CROWDED\","
-        "\"lat\":9.3433,\"lon\":19.5131},"
+        "\"lat\":9.2072,\"lon\":19.9413},"
         "{\"hex\":\"dd0002\",\"flight\":\"SECOND\","
-        "\"lat\":9.3433,\"lon\":19.6906}]}";
-    static const tiku_rect_t legend = { 10, 255, 62, 28 };
+        "\"lat\":9.5255,\"lon\":20.3523},"
+        "{\"hex\":\"dd0003\",\"flight\":\"OUTSIDE\","
+        "\"lat\":10.0,\"lon\":21.1282}]}";
+    const tiku_font_t *sf = wsdk_small_font();
     const tiku_app_descriptor_t *app = &widget_flights_app;
     w_host_t hc, blank;
     tiku_app_services_t svcs, blank_svcs;
     fl_app_t *w, *none;
+    tiku_rect_t label;
     int t;
 
+    label = (tiku_rect_t){ 210, 221 + 144 - sf->height,
+                           tiku_text_width(sf, "50 nm"), sf->height };
     none = start_flights("place=10,20\n", &blank, &blank_svcs, &t);
     mhttp.aircraft = "{\"ac\":[]}";
     click_sync(app, none, &blank);
-    run_ticks(app, none, &t, 10);
+    run_ticks(app, none, &t, 20);
     CHECK(none->table[none->live].count == 0u);
 
     w = start_flights("place=10,20\n", &hc, &svcs, &t);
     mhttp.aircraft = corner;
     click_sync(app, w, &hc);
-    run_ticks(app, w, &t, 10);
-    CHECK(w->table[w->live].count == 2u);
-    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 84, 256, 9, 9 }));
-    CHECK(same_pixels(&hc.surf, &blank.surf, legend));
+    run_ticks(app, w, &t, 20);
+    CHECK(w->table[w->live].count == 3u);
+    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 193, 354, 9, 9 }));
+    CHECK(same_pixels(&hc.surf, &blank.surf, label));
 
     /* SECOND is nearer, so the ring is around it until CROWDED is tapped.
      * The top of a ring is nine pixels above its mark. */
-    CHECK(same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 88, 251, 1, 1 }));
-    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 110, 251, 1, 1 }));
-    send_click(app, w, 86, 262);
+    CHECK(same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 197, 349, 1, 1 }));
+    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 267, 294, 1, 1 }));
+    send_click(app, w, 199, 360);
     CHECK(strcmp(w->chosen, "dd0001") == 0);
-    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 88, 251, 1, 1 }));
-    CHECK(same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 110, 251, 1, 1 }));
+    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 197, 349, 1, 1 }));
+    CHECK(same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 267, 294, 1, 1 }));
 
-    /* The four altitude colours differ from each other and from the ground
-     * by at least 32 levels, in the theme without colour too. */
+    /* An aircraft outside the map is not drawn and cannot be tapped. */
+    send_click(app, w, 394, 221);
+    CHECK(w->chosen[0] == '\0');
+    CHECK(same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 360, 200, 37, 40 }));
+
+    /* The four altitude colours differ from each other and from the card by
+     * at least 32 levels, and the rain's from each other and from the dry
+     * map by at least 20, in the theme without colour too. */
     for (int theme = 0; theme < 3; theme++) {
-        static const int at[4][2] = { { 19, 261 }, { 19, 276 }, { 0, 261 },
-                                      { 0, 276 } };
-        tiku_rgb_t c[5];
+        tiku_rgb_t c[5], r[5];
 
         tiku_theme_set(theme == 0 ? NULL : theme == 1 ? tiku_theme_dark()
                                                       : tiku_theme_mono());
         wh_redraw(&blank, 1u);
         for (int i = 0; i < 4; i++) {
-            const char *label = i == 2 ? "<30k" : "30k+";
-            int x = i < 2 ? at[i][0]
-                          : 280 - tiku_text_width(wsdk_small_font(), label) - 8;
-            c[i] = blank.surf.px[at[i][1] * blank.surf.stride + x];
+            c[i] = pixel(&blank, 412 + i % 2 * 82,
+                         246 + i / 2 * 15 + sf->height / 2);
+            r[i] = rain_swatch(&blank, i + 1);
         }
-        c[4] = TIKU_C_DOC;
+        c[4] = TIKU_C_DOC & 0xffffffu;
+        r[4] = pixel(&blank, 100, 100);
         for (int i = 0; i < 5; i++) {
-            for (int k = 0; k < i; k++) CHECK(colour_gap(c[i], c[k]) >= 32);
+            for (int k = 0; k < i; k++) {
+                CHECK(colour_gap(c[i], c[k]) >= 32);
+                CHECK(colour_gap(r[i], r[k]) >= 20);
+            }
         }
     }
     save_mono(&hc, preview_dir, "flights");
@@ -1989,6 +2120,324 @@ static void test_flights_drawing(const char *preview_dir)
     app->stop(none);
     free(hc.px);
     free(blank.px);
+}
+
+/** @brief The frame index, the strengths and the scale of a radar image. */
+static void test_flights_rain_data(void)
+{
+    static fl_rain_t r;
+    static char text[sizeof mock_frames];
+    static const struct { const char *from, *to; } bad[] = {
+        { "https://tile", "http:///tile" },
+        { "tilecache.rainviewer.com", "tilecacheerainviewer.com" },
+        { "tilecache.rainviewer.com", "rainviewer.com.example.c" },
+        { "tilecache.rainviewer.com", "x@tilecac.rainviewer.com" },
+        { "/v2/radar/38153e241ee2", "/v2/radar/38153e24?ee2" },
+        { "/v2/radar/38153e241ee2", "xv2/radar/38153e241ee2" }
+    };
+    char base[128];
+    uint32_t age = 0u;
+    size_t end = (size_t)(strstr(mock_frames, "}],\"nowcast") - mock_frames);
+
+    CHECK(fl_rain_frame(mock_frames, base, sizeof base, &age));
+    CHECK(strcmp(base, "https://tilecache.rainviewer.com"
+                       "/v2/radar/38153e241ee2") == 0);
+    CHECK(age == 480u);
+    CHECK(!fl_rain_frame(mock_frames, base, 40u, &age));
+
+    /* An index cut inside the list of past frames has no newest one. */
+    for (size_t n = 0u; n <= end + 1u; n++) {
+        memcpy(text, mock_frames, n);
+        text[n] = '\0';
+        CHECK(!fl_rain_frame(text, base, sizeof base, &age));
+    }
+    CHECK(!fl_rain_frame("{\"host\":\"https://a.rainviewer.com\","
+                         "\"radar\":{\"past\":[]}}", base, sizeof base, &age));
+    for (size_t i = 0u; i < sizeof bad / sizeof bad[0]; i++) {
+        char *at;
+        memcpy(text, mock_frames, sizeof text);
+        at = strstr(text, bad[i].from);
+        CHECK(at != NULL && strlen(bad[i].from) == strlen(bad[i].to));
+        memcpy(at, bad[i].to, strlen(bad[i].to));
+        CHECK(!fl_rain_frame(text, base, sizeof base, &age));
+    }
+
+    /* The first, the last and some colours between, and their strengths. */
+    CHECK(fl_rain_level(0x636159u) == 1u && fl_rain_level(0xffffffu) == 76u);
+    CHECK(fl_rain_level(0x88ddeeu) == 26u && fl_rain_level(0xff4400u) == 56u);
+    CHECK(fl_rain_level(0x123456u) == 0u && fl_rain_level(0u) == 0u);
+    for (int dbz = -10; dbz <= 65; dbz++) {
+        unsigned want = dbz < 15 ? 0u : dbz < 25 ? 1u : dbz < 35 ? 2u
+                      : dbz < 45 ? 3u : 4u;
+        CHECK(fl_rain_class((unsigned)(dbz + 11)) == want);
+    }
+    CHECK(fl_rain_class(0u) == 0u);
+
+    /* The image reaches past the sides of the map, and the next zoom would
+     * not. The farthest north and south have none. */
+    CHECK(fl_rain_zoom(10.0f, 65.8f) == 7 && fl_rain_zoom(10.0f, 131.6f) == 6);
+    CHECK(fl_rain_zoom(60.0f, 131.6f) == 5 && fl_rain_zoom(0.0f, 1.0f) == 7);
+    CHECK(fl_rain_zoom(80.5f, 65.8f) == 0 && fl_rain_zoom(-80.5f, 65.8f) == 0);
+
+    /* A pixel that is transparent has no level, whatever its colour. */
+    {
+        static uint32_t px[FL_RAIN_PX * FL_RAIN_PX];
+        px[0] = 0xffff4400u;
+        px[1] = 0x00ff4400u;
+        px[2] = 0xffff4400u;
+        fl_rain_convert(&r, px);
+        CHECK(r.level[0] == 56u && r.level[1] == 0u && r.level[2] == 56u);
+        CHECK(r.level[3] == 0u);
+    }
+
+    /* Levels that rise by one every column, and then row, give back the
+     * position that a sample was taken at, to the nearest pixel. It is
+     * compared with the projection computed without the approximations of
+     * fl_rain_row(). */
+    for (int down = 0; down < 2; down++) {
+        for (unsigned i = 0u; i < sizeof r.level; i++) {
+            r.level[i] = (uint8_t)(down ? i / FL_RAIN_PX : i % FL_RAIN_PX);
+        }
+        for (int lat = -78; lat <= 78; lat += 13) {
+            for (int reach = 13; reach <= 132; reach += 17) {
+                uint8_t row[11];
+                double rad = 3.14159265358979 / 180.0, size;
+
+                r.lat = (float)lat + 0.02f;
+                r.lon = 20.02f;
+                r.zoom = fl_rain_zoom((float)lat, (float)reach);
+                size = 256.0 * (double)(1 << r.zoom);
+                for (int north = -reach * 3 / 4; north <= reach * 3 / 4;
+                     north += 7) {
+                    double at = lat + north / 60.0;
+                    double y = 128.0 - size / (2.0 * 180.0 * rad) *
+                               (asinh(tan(at * rad)) -
+                                asinh(tan((double)r.lat * rad)));
+                    fl_rain_row(&r, (float)lat, 20.0f, (float)north,
+                                (float)-reach, (float)reach / 5.0f, 11, row);
+                    for (int i = 0; i < 11; i++) {
+                        double east = reach * (i / 5.0 - 1.0);
+                        double lon = east / 60.0 /
+                                     cos(0.5 * (at + lat) * rad) - 0.02;
+                        double x = 128.0 + lon / 360.0 * size;
+                        double want = (down ? y : x) - 0.5;
+                        CHECK(want < 1.0 || want > 254.0 ||
+                              (row[i] > want - 0.85 && row[i] < want + 0.85));
+                    }
+                }
+            }
+        }
+    }
+
+    /* Points off the image have no level. */
+    memset(r.level, 40, sizeof r.level);
+    r.lat = r.lon = 0.0f;
+    r.zoom = 7;
+    {
+        uint8_t row[3];
+        fl_rain_row(&r, 0.0f, 0.0f, 0.0f, -100.0f, 100.0f, 3, row);
+        CHECK(row[0] == 0u && row[1] == 40u && row[2] == 0u);
+        fl_rain_row(&r, 0.0f, 0.0f, 100.0f, -100.0f, 100.0f, 3, row);
+        CHECK(row[1] == 0u);
+        fl_rain_row(&r, 0.0f, 0.0f, -100.0f, -100.0f, 100.0f, 3, row);
+        CHECK(row[1] == 0u);
+    }
+}
+
+/** @brief Encode a square image as a PNG and return the count of bytes. */
+static size_t png_file(const uint32_t *px, int side, void *out, size_t cap)
+{
+    FILE *f = fmemopen(out, cap, "wb");
+    long len;
+
+    CHECK(f != NULL && tiku_png_write_stream(f, px, side, side, 0) == 0);
+    len = ftell(f);
+    CHECK(fclose(f) == 0 && len > 0 && (size_t)len < cap);
+    return (size_t)len;
+}
+
+/** @brief Run until the next rain request, at most @p most ticks. */
+static void run_to_rain(fl_app_t *w, int *t, int most)
+{
+    int seen = mhttp.rain_seen;
+
+    while (mhttp.rain_seen == seen && most-- > 0) {
+        run_ticks(&widget_flights_app, w, t, 1);
+    }
+}
+
+/** @brief The rain under the aircraft: requests, positions and failures. */
+static void test_flights_rain(const char *preview_dir)
+{
+    static const char later[] =
+        "{\"generated\":1798366200,\"host\":\"https://tilecache.rainviewer.com\","
+        "\"radar\":{\"past\":[{\"time\":1798366200,"
+        "\"path\":\"/v2/radar/0bd0ced48593\"}],\"nowcast\":["
+        "{\"time\":1798366800,\"path\":\"/v2/radar/nowcast_1f3a\"}]}}";
+    static uint32_t plain[FL_RAIN_PX * FL_RAIN_PX];
+    static unsigned char large[FL_PNG_CAP + 64u];
+    const tiku_app_descriptor_t *app = &widget_flights_app;
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    fl_app_t *w;
+    char text[48];
+    tiku_rgb_t dry;
+    int t, seen;
+
+    /* The index and one image follow the first list of aircraft. */
+    w = start_flights("place=10.004,20.004\n", &hc, &svcs, &t);
+    CHECK(mhttp.reqs_seen == 1 && mhttp.rain_index_seen == 1);
+    CHECK(!mhttp.rain_early);
+    CHECK(mhttp.rain_seen == 2 && w->rain.zoom == 7 && w->png == NULL);
+    CHECK(strcmp(mhttp.rain_url, "https://tilecache.rainviewer.com/v2/radar/"
+                                 "38153e241ee2/256/7/10.00/20.00/2/1_0.png") == 0);
+    CHECK(access("/tmp/flights-rain.png", F_OK) != 0);
+    fl_rain_text(w, text, sizeof text);
+    CHECK(strcmp(text, "Rain, 8 min ago") == 0);
+    save_previews(&hc, preview_dir, "flights_rain");
+    tiku_theme_set(NULL);
+    wh_redraw(&hc, 1u);
+
+    /* Each square of the image is where its coordinates are on the map. An
+     * image pixel is 0.649 miles wide here and a map pixel 0.347. */
+    dry = pixel(&hc, 100, 100);
+    CHECK(pixel(&hc, 293, 163) == rain_swatch(&hc, 4));
+    CHECK(pixel(&hc, 361, 226) == rain_swatch(&hc, 3));
+    CHECK(pixel(&hc, 61, 337) == rain_swatch(&hc, 2));
+    CHECK(pixel(&hc, 28, 300) == rain_swatch(&hc, 1));
+    CHECK(pixel(&hc, 293 - 18, 163) == dry && pixel(&hc, 293 + 18, 163) == dry);
+    CHECK(pixel(&hc, 293, 163 - 18) == dry && pixel(&hc, 293, 163 + 18) == dry);
+    /* Echoes below 15 dBZ and colours not of the service are not drawn. */
+    CHECK(pixel(&hc, 192, 112) == dry && pixel(&hc, 332, 103) == dry);
+    /* The next drawing has the colours of a new theme. */
+    tiku_theme_set(tiku_theme_dark());
+    wh_redraw(&hc, 1u);
+    CHECK(pixel(&hc, 293, 163) == rain_swatch(&hc, 4));
+    CHECK(pixel(&hc, 100, 100) != dry);
+    tiku_theme_set(NULL);
+    wh_redraw(&hc, 1u);
+
+    /* A smaller range uses the image; the squares move with the scale. The
+     * larger range needs another zoom of the same frame. */
+    tap_range(w, 1);
+    run_ticks(app, w, &t, 20);
+    CHECK(mhttp.rain_seen == 2);
+    CHECK(pixel(&hc, 207 + 172, 221 - 114) == rain_swatch(&hc, 4));
+    CHECK(pixel(&hc, 293, 163) == dry);
+    tap_range(w, 3);
+    CHECK(pixel(&hc, 207 + 43, 221 - 29) == rain_swatch(&hc, 4));
+    run_ticks(app, w, &t, 60);
+    CHECK(mhttp.rain_seen == 3 && mhttp.rain_index_seen == 1);
+    CHECK(w->rain.zoom == 6 && strstr(mhttp.rain_url, "/256/6/") != NULL);
+    CHECK(pixel(&hc, 293, 163) == rain_swatch(&hc, 4));
+    tap_range(w, 2);
+    run_ticks(app, w, &t, 60);
+    CHECK(mhttp.rain_seen == 4 && w->rain.zoom == 7);
+
+    /* The index is read again after 285 units, and the image only if the
+     * newest frame is another one. */
+    CHECK(w->rain_sched.due - w->rain_sched.ok == 285u);
+    run_to_rain(w, &t, 1600);
+    run_ticks(app, w, &t, 60);
+    CHECK(mhttp.rain_seen == 5 && mhttp.rain_index_seen == 2);
+    mhttp.frames = later;
+    run_to_rain(w, &t, 1600);
+    run_ticks(app, w, &t, 60);
+    CHECK(mhttp.rain_seen == 7 && mhttp.rain_index_seen == 3);
+    CHECK(strstr(mhttp.rain_url, "/0bd0ced48593/256/7/") != NULL);
+    fl_rain_text(w, text, sizeof text);
+    CHECK(strcmp(text, "Rain, 0 min ago") == 0);
+
+    /* Replies that are no image of this size leave the one that is drawn,
+     * and the index is read again before the next attempt. */
+    for (int i = 0; i < 5; i++) {
+        memset(large, 0, sizeof large);
+        memcpy(large, mock_rain_png, sizeof mock_rain_png);
+        mhttp.rain_body = large;
+        mhttp.rain_len = sizeof mock_rain_png;
+        if (i == 0) memcpy(large, "<html>", 6u);
+        if (i == 1) large[18] = 2u;
+        if (i == 2) mhttp.rain_len = sizeof mock_rain_png / 2u;
+        if (i == 3) mhttp.rain_len = sizeof large;
+        if (i == 4) mhttp.rain_len = png_file(plain, 16, large, sizeof large);
+        mhttp.frames = i % 2 == 0 ? mock_frames : later;
+        w->frame_shown[0] = '\0';
+        seen = mhttp.rain_index_seen;
+        run_to_rain(w, &t, 1600);
+        run_to_rain(w, &t, 60);
+        run_ticks(app, w, &t, 1500);
+        CHECK(mhttp.rain_index_seen > seen && w->rain_sched.failed);
+        CHECK(w->png == NULL && w->rain.zoom == 7);
+        CHECK(pixel(&hc, 293, 163) == rain_swatch(&hc, 4));
+        CHECK(access("/tmp/flights-rain.png", F_OK) != 0);
+    }
+    mhttp.rain_body = NULL;
+
+    /* A replaced request is made again after 25 units, and the aircraft go
+     * on. */
+    mhttp.frames = later;
+    run_to_rain(w, &t, 1600);
+    run_ticks(app, w, &t, 60);
+    CHECK(!w->rain_sched.failed && w->frame_shown[0] != '\0');
+    mhttp.rain_lose = 1;
+    run_to_rain(w, &t, 1600);
+    CHECK(mhttp.rain_lose == 0);
+    seen = mhttp.rain_seen;
+    run_ticks(app, w, &t, 120);
+    CHECK(mhttp.rain_seen == seen);
+    run_ticks(app, w, &t, 60);
+    CHECK(mhttp.rain_seen > seen && !w->rain_sched.failed);
+    CHECK(!w->core.sched.failed);
+
+    /* Without a new frame the old one is drawn for an hour from its time. */
+    mhttp.rain_off = 1;
+    seen = mhttp.reqs_seen;
+    for (int i = 0; i < 40 && fl_rain_drawn(w); i++) {
+        CHECK((WNET_UNITS(w->now_us) - w->shown_made) < 3420u);
+        run_ticks(app, w, &t, 500);
+    }
+    run_ticks(app, w, &t, 600);
+    CHECK(!fl_rain_drawn(w) && pixel(&hc, 293, 163) == dry);
+    CHECK(WNET_UNITS(w->now_us) - w->shown_made < 3420u + 1100u);
+    fl_rain_text(w, text, sizeof text);
+    CHECK(strcmp(text, "Rain: no data") == 0);
+    CHECK(mhttp.reqs_seen > seen + 10 && !w->core.sched.failed);
+    mhttp.rain_off = 0;
+
+    /* Another place has its own image, and the old one is not drawn. */
+    write_store("/data/ts/flights", "place=-33,151\n");
+    run_ticks(app, w, &t, 1);
+    CHECK(w->rain.zoom == 0 && !fl_rain_drawn(w));
+    run_ticks(app, w, &t, 100);
+    CHECK(strstr(mhttp.rain_url, "/-33.00/151.00/2/1_0.png") != NULL);
+    CHECK(fl_rain_drawn(w));
+
+    /* An image without an echo is told apart from no image. */
+    mhttp.rain_body = large;
+    mhttp.rain_len = png_file(plain, FL_RAIN_PX, large, sizeof large);
+    write_store("/data/ts/flights", "place=-34,150.5\n");
+    run_ticks(app, w, &t, 100);
+    CHECK(fl_rain_drawn(w) && pixel(&hc, 293, 163) == dry);
+    fl_rain_text(w, text, sizeof text);
+    CHECK(strncmp(text, "No rain, ", 9u) == 0);
+    mhttp.rain_body = NULL;
+
+    /* There is no radar image at the poles. */
+    write_store("/data/ts/flights", "place=85,20\n");
+    seen = mhttp.rain_seen;
+    run_ticks(app, w, &t, 400);
+    CHECK(mhttp.rain_seen == seen && !fl_rain_drawn(w));
+    app->stop(w);
+    free(hc.px);
+
+    /* The window may close while the image arrives. */
+    w = start_flights("place=10,20\n", &hc, &svcs, &t);
+    tap_range(w, 3);
+    for (int i = 0; i < 100 && w->png == NULL; i++) run_ticks(app, w, &t, 1);
+    CHECK(w->png != NULL);
+    app->stop(w);
+    CHECK(!mhttp.active);
+    free(hc.px);
 }
 
 /** @brief Named places, the other sources and settings that name none. */
@@ -2005,7 +2454,7 @@ static void test_flights_sources(const char *preview_dir)
     w = start_flights("place=Harbour Town; adsb.fi\nrange=100\n", &hc, &svcs,
                       &t);
     CHECK(strcmp(mhttp.last_url, "https://opendata.adsb.fi/api/v3/lat/12.35/"
-                                 "lon/-45.68/dist/106") == 0);
+                                 "lon/-45.68/dist/173") == 0);
     CHECK(w->range == 3u && strcmp(w->name, "Harbour Town, ZZ") == 0);
     read_store("/data/ts/flights", store, sizeof store);
     CHECK(strcmp(store, "place=Harbour Town; adsb.fi\nrange=100\n"
@@ -2022,7 +2471,7 @@ static void test_flights_sources(const char *preview_dir)
     run_ticks(app, w, &t, 40);
     CHECK(mhttp.reqs_seen == 4);
     CHECK(strcmp(mhttp.last_url,
-                 "https://api.adsb.lol/v2/point/12.35/-45.68/126") == 0);
+                 "https://api.adsb.lol/v2/point/12.35/-45.68/193") == 0);
 
     /* A source that is none of the three is not requested. */
     write_store("/data/ts/flights", "place=Harbour Town; elsewhere\n");
@@ -2134,6 +2583,8 @@ int main(int argc, char **argv)
     test_flights_geometry();
     test_flights(preview_dir);
     test_flights_drawing(preview_dir);
+    test_flights_rain_data();
+    test_flights_rain(preview_dir);
     test_flights_sources(preview_dir);
 
     printf("loadable_widgets (20 packages): %d checks, %d failed\n", checks, fails);

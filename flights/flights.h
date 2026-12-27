@@ -9,7 +9,7 @@
  *
  * Reads the aircraft list of an ADS-B service as its bytes arrive, keeps the
  * airborne aircraft nearest to one place and advances each position along
- * its reported track.
+ * its reported track. The state also holds the rain radar image of the map.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -21,16 +21,20 @@
 /* INCLUDES                                                                  */
 /*---------------------------------------------------------------------------*/
 
+#include "flights_rain.h"
+#include "tiku_image.h"
 #include "widget_net.h"
 
 /*---------------------------------------------------------------------------*/
 /* CONSTANTS AND MACROS                                                      */
 /*---------------------------------------------------------------------------*/
 
-#define FL_ROWS          160u     /**< Aircraft kept from one reply */
+#define FL_ROWS          256u     /**< Aircraft kept from one reply */
 #define FL_RANGES        4
 #define FL_BODY_CAP      2048u    /**< Bytes kept of a place search reply */
 #define FL_NM_PER_DEG    60.0f    /**< Nautical miles per degree of latitude */
+#define FL_PNG_CAP       131072u  /**< Largest rain image accepted, in bytes */
+#define FL_RAIN_OLD      3420u    /**< Units after which a frame is not drawn */
 
 /** @brief Longest time, in seconds, that a position is advanced. */
 #define FL_COAST_S       300.0f
@@ -54,6 +58,14 @@ typedef enum {
     FL_SRC_URL,       /**< The aircraft.json of a receiver */
     FL_SRC_BAD        /**< The setting names none of these */
 } fl_source_t;
+
+/** @brief What the open request asks for. */
+typedef enum {
+    FL_ASK_PLACE = 0,
+    FL_ASK_AIRCRAFT,
+    FL_ASK_FRAME,     /**< The index of the rain radar */
+    FL_ASK_RAIN       /**< The image of one radar frame */
+} fl_ask_t;
 
 /** @brief One aircraft, placed in nautical miles from the centre. */
 typedef struct {
@@ -112,11 +124,11 @@ typedef struct {
     uint8_t     have_air;
     uint8_t     not_found;     /**< The place search has no such place */
     uint8_t     limited;       /**< The service refused with status 429 */
-    uint8_t     finding;       /**< The open request is the place search */
+    uint8_t     ask;           /**< fl_ask_t */
     uint8_t     range;         /**< Index of the range shown */
     uint8_t     live;          /**< Table shown; the other is read into */
     int8_t      pressed;       /**< Range pressed, or -1 */
-    uint8_t     scope_pressed;
+    uint8_t     map_pressed;
     int         asked_nm;      /**< Radius of the open request */
     int         loaded_nm;     /**< Radius of the table shown */
     float       lat;
@@ -131,6 +143,21 @@ typedef struct {
     char        body[FL_BODY_CAP];
     fl_reader_t reader;
     fl_table_t  table[2];
+
+    wnet_sched_t rain_sched;
+    char        frame[128];    /**< Address of the newest radar frame, or empty */
+    char        frame_shown[128];  /**< Frame that the levels were read from */
+    uint32_t    frame_made;    /**< Schedule units when the frame was made */
+    uint32_t    shown_made;
+    uint8_t     frame_known;   /**< Request the image, not the index, next */
+    int         rain_zoom;     /**< Zoom of the open image request */
+    uint8_t    *png;           /**< Body of the image request, or NULL */
+    size_t      png_len;
+    fl_rain_t   rain;
+    tiku_image_t ground;       /**< Map with the rain, at the map's size */
+    uint32_t    ground_key;    /**< Digest of what the ground was drawn from */
+    uint32_t    rain_serial;   /**< Images converted since the window opened */
+    uint32_t    wet;           /**< Pixels of the ground that show rain */
 } fl_app_t;
 
 /*---------------------------------------------------------------------------*/
@@ -235,13 +262,18 @@ static inline void fl_table_add(fl_table_t *t, const fl_air_t *a)
 }
 
 /**
- * @brief Return whether a range may hold more aircraft than the @p count
- *        that the table has within it. The aircraft left out are farther
- *        than each one kept, so one kept outside the range rules that out.
+ * @brief Return whether an area that reaches @p reach_nm from the centre may
+ *        hold more aircraft than the table has. The aircraft left out are
+ *        farther than each one kept, so one kept beyond the reach rules that
+ *        out.
  */
-static inline int fl_table_short(const fl_table_t *t, unsigned count)
+static inline int fl_table_short(const fl_table_t *t, float reach_nm)
 {
-    return t->more && count == t->count;
+    if (!t->more) return 0;
+    for (unsigned i = 0u; i < t->count; i++) {
+        if (fl_length(t->row[i].east, t->row[i].north) > reach_nm) return 0;
+    }
+    return 1;
 }
 
 /** @brief Return the aircraft with address @p hex, or NULL. */
@@ -467,6 +499,31 @@ static inline fl_source_t fl_split_setting(const char *setting, char *place,
         return FL_SRC_URL;
     }
     return FL_SRC_BAD;
+}
+
+/*---------------------------------------------------------------------------*/
+/* RAIN STATE                                                                */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Return whether the levels read belong to a frame that is drawn. */
+static inline int fl_rain_drawn(const fl_app_t *st)
+{
+    return st->rain.zoom != 0 &&
+           (int32_t)(WNET_UNITS(st->now_us) - st->shown_made) <
+               (int32_t)FL_RAIN_OLD;
+}
+
+/** @brief Write the state of the rain radar: its frame's age, or its lack. */
+static inline void fl_rain_text(const fl_app_t *st, char *out, size_t cap)
+{
+    if (fl_rain_drawn(st)) {
+        uint32_t made = WNET_UNITS(st->now_us) - st->shown_made;
+        snprintf(out, cap, "%s, %u min ago", st->wet ? "Rain" : "No rain",
+                 (unsigned)(made / 57u));
+    } else {
+        snprintf(out, cap, "%s", st->rain_sched.failed ? "Rain: no data"
+                                                       : "Rain: loading");
+    }
 }
 
 #endif /* SURFACE_WIDGET_FLIGHTS_H_ */

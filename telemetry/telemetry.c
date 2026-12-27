@@ -47,7 +47,7 @@ typedef struct {
     int64_t       last_sample_us;
     int64_t       prev_tick_us;
     int64_t       last_poll_us;   /**< Last settings poll in microseconds */
-    uint32_t      cfg_stamp;   /**< Time and size stamp of the settings file */
+    uint32_t      cfg_stamp;   /**< Stamp of the settings file last read */
     tele_series_t live;   /**< Intervals between ticks in milliseconds */
     tele_series_t custom;         /**< Samples supplied by the settings file */
 } tele_app_t;

@@ -46,7 +46,7 @@ typedef struct {
     int        hum;            /**< Relative humidity in percent */
     int        co2;            /**< Carbon dioxide in parts per million */
     home_dev_t devs[HOME_DEVS];
-    uint32_t   cfg_stamp;   /**< Time and size stamp of the settings file */
+    uint32_t   cfg_stamp;   /**< Stamp of the settings file last read */
     int64_t    last_poll_us;   /**< Last settings poll in microseconds */
 } home_app_t;
 

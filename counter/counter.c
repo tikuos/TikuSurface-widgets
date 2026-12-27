@@ -46,7 +46,7 @@ typedef struct {
     int        active;         /**< Index of the selected counter */
     int        step_idx;       /**< Index into cnt_steps */
     cnt_slot_t slots[CNT_SLOTS];
-    uint32_t   cfg_stamp;   /**< Time and size stamp of the settings file */
+    uint32_t   cfg_stamp;   /**< Stamp of the settings file last read */
     int64_t    last_poll_us;   /**< Last settings poll in microseconds */
 } counter_app_t;
 

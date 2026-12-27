@@ -31,7 +31,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 /*---------------------------------------------------------------------------*/
@@ -417,12 +416,26 @@ static inline int wsdk_kv_read(const char *path, const char *key,
     return 0;
 }
 
-/** @brief Combine modification time and size, returning zero on stat failure. */
+/**
+ * @brief Return a hash of the file's bytes (FNV-1a), or zero if it cannot be
+ *        opened. The board's file store reports no modification time, and a
+ *        new setting may have the size of the old one.
+ */
 static inline uint32_t wsdk_file_stamp(const char *path)
 {
-    struct stat st;
-    if (!path || stat(WSDK_MAP_PATH(path), &st) != 0) return 0u;
-    return (uint32_t)st.st_mtime ^ ((uint32_t)st.st_size << 16);
+    uint8_t part[128];
+    uint32_t hash = 2166136261u;
+    ssize_t got;
+    int fd;
+
+    if (!path) return 0u;
+    fd = open(WSDK_MAP_PATH(path), O_RDONLY);
+    if (fd < 0) return 0u;
+    while ((got = read(fd, part, sizeof part)) > 0) {
+        for (ssize_t i = 0; i < got; i++) hash = (hash ^ part[i]) * 16777619u;
+    }
+    (void)close(fd);
+    return hash;
 }
 
 #endif /* SURFACE_WIDGET_SDK_UTIL_H_ */

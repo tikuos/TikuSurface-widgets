@@ -46,7 +46,7 @@ typedef struct {
     int          playing;
     int64_t      last_step_us;   /**< Playback time reference in microseconds */
     int64_t      last_poll_us;   /**< Last settings poll in microseconds */
-    uint32_t     cfg_stamp;   /**< Time and size stamp of the settings file */
+    uint32_t     cfg_stamp;   /**< Stamp of the settings file last read */
     tiku_image_t img;
     char         caption[64];
 } slide_app_t;

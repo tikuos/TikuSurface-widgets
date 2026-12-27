@@ -43,7 +43,7 @@ typedef struct {
     wsdk_win_t  win;
     int         count;
     todo_item_t items[TODO_MAX];
-    uint32_t    cfg_stamp;   /**< Time and size stamp of the settings file */
+    uint32_t    cfg_stamp;   /**< Stamp of the settings file last read */
     int64_t     last_poll_us;   /**< Last settings poll in microseconds */
 } todo_app_t;
 

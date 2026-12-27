@@ -24,6 +24,7 @@
 #include "tiku_font.h"
 #include "tiku_gfx.h"
 #include "tiku_iconpaint.h"
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2532,6 +2533,117 @@ static void test_flights_sources(const char *preview_dir)
     free(hc.px);
 }
 
+/** @brief Give a settings file the time that the board's store reports. */
+static void clear_time(const char *path)
+{
+    static const struct timespec none[2] = { { 0, 0 }, { 0, 0 } };
+
+    CHECK(utimensat(AT_FDCWD, wsdk_test_map_path(path), none, 0) == 0);
+}
+
+/** @brief Show Telemetry's configured series, which does not move. */
+static void select_custom(void *state, const w_host_t *hc)
+{
+    send_click(&widget_telemetry_app, state, hc->surf.w - 37, 18);
+}
+
+/**
+ * @brief Every widget with a setting follows a new value of the same length,
+ *        with another drawing or another request. The board's store reports
+ *        the size of a file and no time.
+ */
+static void test_settings_followed(void)
+{
+    static const struct {
+        const tiku_app_descriptor_t *app;
+        const char *path, *before, *after;
+    } cases[] = {
+        { &widget_airq_app, "/data/ts/airq", "place=1.5,2.5\n",
+          "place=3.5,2.5\n" },
+        { &widget_counter_app, "/data/ts/counter", "slots=Tea:2:8\n",
+          "slots=Tea:7:8\n" },
+        { &widget_dengue_app, "/data/ts/dengue", "postal=119077\n",
+          "postal=238801\n" },
+        { &widget_flights_app, "/data/ts/flights", "place=10,20\n",
+          "place=30,20\n" },
+        { &widget_papers_app, "/data/ts/papers", "cats=cs.OS\n",
+          "cats=cs.NI\n" },
+        { &widget_podcast_app, "/data/ts/podcast",
+          "url=https://podcast.example/a.rss\n",
+          "url=ftp://a.podcast.example/a.rss\n" },
+        { &widget_quakes_app, "/data/ts/quakes", "feed=4.5_day\n",
+          "feed=2.5_day\n" },
+        { &widget_rates_app, "/data/ts/rates", "pairs=USD EUR\n",
+          "pairs=USD JPY\n" },
+        { &widget_releases_app, "/data/ts/releases", "repos=acme/sdk\n",
+          "repos=acme/abc\n" },
+        { &widget_slideshow_app, "/data/ts/slideshow", NULL, NULL },
+        { &widget_smarthome_app, "/data/ts/smarthome", "room=Studio\n",
+          "room=Lounge\n" },
+        { &widget_status_app, "/data/ts/status", "pages=status.beta.example\n",
+          "pages=status.zeta.example\n" },
+        { &widget_telemetry_app, "/data/ts/telemetry", "samples=1,2,3,4\n",
+          "samples=4,3,2,1\n" },
+        { &widget_todo_app, "/data/ts/todo", "items=[ ] Call; [ ] Mail\n",
+          "items=[ ] Read; [ ] Mail\n" },
+        { &widget_worldclock_app, "/data/ts/worldclock", "cities=Delhi:+5\n",
+          "cities=Tokyo:+9\n" }
+    };
+
+    for (size_t i = 0u; i < sizeof cases / sizeof cases[0]; i++) {
+        const tiku_app_descriptor_t *app = cases[i].app;
+        char before[256], after[256], url[sizeof mhttp.last_url];
+        w_host_t hc;
+        tiku_app_services_t svcs;
+        void *state = NULL;
+        tiku_rgb_t *was;
+        size_t bytes;
+        int t = 0, follows;
+
+        snprintf(before, sizeof before, "dir=%s/wallpapers\n", test_root);
+        snprintf(after, sizeof after, "dir=%s/wallpaperz\n", test_root);
+        if (cases[i].before) snprintf(before, sizeof before, "%s", cases[i].before);
+        if (cases[i].after) snprintf(after, sizeof after, "%s", cases[i].after);
+        CHECK(strlen(before) == strlen(after));
+        memset(&mhttp, 0, sizeof mhttp);
+        write_store(cases[i].path, before);
+        init_host(&hc, &svcs);
+        CHECK(app->start(&state, &svcs) == 0 && state != NULL);
+        run_ticks(app, state, &t, 100);
+        if (app == &widget_telemetry_app) select_custom(state, &hc);
+
+        /* The widget has added nothing to the file but what it keeps, so the
+         * new value is put in the place of the old one. */
+        {
+            char text[512], *at;
+            read_store(cases[i].path, text, sizeof text);
+            clear_time(cases[i].path);
+            run_ticks(app, state, &t, 10);
+            wh_redraw(&hc, 1u);
+            bytes = (size_t)hc.surf.stride * (size_t)hc.surf.h * sizeof *was;
+            was = malloc(bytes);
+            CHECK(was != NULL);
+            memcpy(was, hc.surf.px, bytes);
+            memcpy(url, mhttp.last_url, sizeof url);
+            at = strstr(text, before);
+            CHECK(at != NULL);
+            if (at) memcpy(at, after, strlen(after));
+            write_store(cases[i].path, text);
+            clear_time(cases[i].path);
+        }
+        run_ticks(app, state, &t, 10);
+        wh_redraw(&hc, 1u);
+        follows = memcmp(was, hc.surf.px, bytes) != 0 ||
+                  strcmp(url, mhttp.last_url) != 0;
+        if (!follows) printf("%s: not followed\n", cases[i].path);
+        CHECK(follows);
+        app->stop(state);
+        free(was);
+        free(hc.px);
+        (void)remove(wsdk_test_map_path(cases[i].path));
+    }
+}
+
 /*---------------------------------------------------------------------------*/
 /* TEST CASES                                                                */
 /*---------------------------------------------------------------------------*/
@@ -2586,6 +2698,7 @@ int main(int argc, char **argv)
     test_flights_rain_data();
     test_flights_rain(preview_dir);
     test_flights_sources(preview_dir);
+    test_settings_followed();
 
     printf("loadable_widgets (20 packages): %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

@@ -44,7 +44,7 @@ typedef struct {
     int         count;
     int         shown_min;      /**< Last minute drawn, initially -1 */
     int64_t     last_poll_us;   /**< Last settings poll in microseconds */
-    uint32_t    cfg_stamp;   /**< Time and size stamp of the settings file */
+    uint32_t    cfg_stamp;   /**< Stamp of the settings file last read */
     wclk_city_t cities[WCLK_MAX];
 } wclk_app_t;
 

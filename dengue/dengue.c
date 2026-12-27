@@ -70,7 +70,7 @@ typedef struct {
     char                        s3_path[2176];
     uint8_t                     small_buf[DENGUE_SMALL_CAP];   /**< Response text for lookup and download URLs */
     size_t                      small_len;
-    uint32_t                    cfg_stamp;   /**< Time and size stamp of the settings file */
+    uint32_t                    cfg_stamp;   /**< Stamp of the settings file last read */
     int64_t                     last_poll_us;   /**< Last settings poll in microseconds */
     int64_t                     next_auto_us;   /**< Deadline for the next automatic refresh */
 } dengue_app_t;

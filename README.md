@@ -138,8 +138,19 @@ for a credit on the map and for tiles that are kept for at least 7 days. The
 widget credits OpenStreetMap at the lower right of the map for five seconds
 after a window has its first map, and then in the list of the sources, as the
 [attribution guidelines](https://osmfoundation.org/wiki/Licence/Attribution_Guidelines)
-allow. It keeps a finished view in memory while its window is open and in `/data/ts`, and
-requests it again after 30 days. [flights_map.h](flights/flights_map.h)
+allow.
+
+After + or - the map shows at once what the widget has of the new view: the
+view as it was kept, or the last one enlarged or reduced, with the kept view
+of a farther range around it. The requests start 0.6 seconds after the last
+press, and each tile replaces its part of the view as it arrives. A view
+that is left before its last tile goes on from there when its range is
+chosen again.
+
+The widget keeps the views in memory while its window is open and the
+finished ones in `/data/ts`, and requests them again after 30 days. It
+writes a finished view and the chosen range no earlier than 3 seconds after
+the last press, or when the window closes. [flights_map.h](flights/flights_map.h)
 packs a view into 10 to 32 KB; the oldest views are removed from the store
 when all of them exceed 48 KB. The numbers of the tiles tell the server which
 area is shown. After a refusal the widget requests no tile until Sync is

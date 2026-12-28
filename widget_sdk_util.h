@@ -130,6 +130,29 @@ static inline void wsdk_redraw(wsdk_win_t *w)
     }
 }
 
+/**
+ * @brief Redraw only the part @p r of an owned frame: the paint callback
+ *        gets a surface whose clip stays inside @p r. A host that draws
+ *        through the callback redraws the whole window.
+ */
+static inline void wsdk_redraw_part(wsdk_win_t *w, tiku_rect_t r)
+{
+    tiku_surface_t part;
+
+    if (!w || !w->services || !w->win_id) return;
+    if (!w->frame || !w->paint || !w->services->frame) {
+        wsdk_redraw(w);
+        return;
+    }
+    part = *w->frame;
+    part.damage = r;
+    part.damage_active = 1;
+    tiku_clip_reset(&part);
+    w->paint(w->ctx, w->win_id, &part);
+    (void)w->services->frame(w->services->ctx, w->win_id, w->frame->px,
+                             w->frame->w, w->frame->h);
+}
+
 /** @brief Free the local frame and invalidate the window ID. */
 static inline void wsdk_close(wsdk_win_t *w)
 {

@@ -134,10 +134,13 @@ typedef struct {
     uint8_t     bad;          /**< The nesting is not that of JSON */
 } fl_reader_t;
 
-/** @brief A finished view, packed by fl_map_pack(). */
+#define FL_WHOLE UINT32_MAX   /**< Mark of a view that lacks no tile */
+
+/** @brief A view, packed by fl_map_pack(). */
 typedef struct {
     uint8_t *bytes;       /**< NULL if there is none */
     uint32_t len;
+    uint32_t done;        /**< Bits of its tiles, or FL_WHOLE */
     uint32_t made;        /**< Time of its last tile, in seconds since 1970 */
 } fl_packed_t;
 
@@ -202,6 +205,13 @@ typedef struct {
     uint32_t    tiles_done;    /**< Bits of the tiles sampled */
     int         tile;          /**< Number of the tile requested */
     fl_packed_t packed[FL_RANGES];
+    uint8_t    *left;          /**< View left before its last tile, or NULL */
+    uint32_t    left_done;     /**< Bits of the tiles that it has */
+    uint8_t     left_range;
+
+    uint8_t     range_unsaved; /**< The settings file has another range */
+    uint8_t     maps_unsaved;  /**< Bits of the ranges to write to the store */
+    int64_t     settled_us;    /**< Tick time when requests go on after a zoom */
 
     wnet_sched_t route_sched;
     fl_route_t  route;         /**< Flight of the open route request */

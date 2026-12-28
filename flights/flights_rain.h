@@ -43,6 +43,7 @@ typedef struct {
     float   lon;
     int     zoom;     /**< Zero if there is no image */
     uint8_t level[FL_RAIN_PX * FL_RAIN_PX];   /**< See fl_rain_level() */
+    uint8_t wet[FL_RAIN_PX];                  /**< Rows with a level above 0 */
 } fl_rain_t;
 
 /*---------------------------------------------------------------------------*/
@@ -98,12 +99,14 @@ static inline void fl_rain_convert(fl_rain_t *r, const uint32_t *px)
     uint32_t last = 0u;
     uint8_t level = 0u;
 
+    memset(r->wet, 0, sizeof r->wet);
     for (unsigned i = 0u; i < FL_RAIN_PX * FL_RAIN_PX; i++) {
         if (px[i] != last) {
             last = px[i];
             level = (last >> 24) == 0u ? 0u : fl_rain_level(last & 0xffffffu);
         }
         r->level[i] = level;
+        r->wet[i / FL_RAIN_PX] |= level;
     }
 }
 
@@ -192,18 +195,15 @@ static inline int fl_rain_zoom(float lat, float reach_nm)
     return zoom;
 }
 
-/** @brief Return the level between four pixels, or zero off the image. */
-static inline uint8_t fl_rain_between(const fl_rain_t *r, int32_t u, int32_t v)
+/**
+ * @brief Return the level between four pixels, of which @p p is the first.
+ *        @p fx and @p fy are the place between them, in 1/256.
+ */
+static inline uint8_t fl_rain_between(const uint8_t *p, int32_t fx, int32_t fy)
 {
-    int32_t x = u >> 16, y = v >> 16;
-    int32_t fx = (u >> 8) & 255, fy = (v >> 8) & 255;
-    const uint8_t *p;
-    int32_t top, low;
+    int32_t top = p[0] * (256 - fx) + p[1] * fx;
+    int32_t low = p[FL_RAIN_PX] * (256 - fx) + p[FL_RAIN_PX + 1] * fx;
 
-    if (u < 0 || v < 0 || x >= FL_RAIN_PX - 1 || y >= FL_RAIN_PX - 1) return 0u;
-    p = r->level + y * FL_RAIN_PX + x;
-    top = p[0] * (256 - fx) + p[1] * fx;
-    low = p[FL_RAIN_PX] * (256 - fx) + p[FL_RAIN_PX + 1] * fx;
     return (uint8_t)((top * (256 - fy) + low * fy + 32768) >> 16);
 }
 
@@ -229,13 +229,21 @@ static inline void fl_rain_row(const fl_rain_t *r, float lat, float lon,
     float up = d * (1.0f + d * 0.5f * t);
     float x = 0.5f * FL_RAIN_PX - 0.5f + (lon - r->lon) * per_deg + west * per_nm;
     float y = 0.5f * FL_RAIN_PX - 0.5f - up / (c * rad) * per_deg;
+    int line = y >= 0.0f && y < (float)(FL_RAIN_PX - 1) ? (int)y : -1;
+    int32_t u = (int32_t)(x * 65536.0f);
+    int32_t by = (int32_t)(step * per_nm * 65536.0f + 0.5f);
+    int32_t fy = (int32_t)((y - (float)line) * 256.0f);
 
-    for (int i = 0; i < count; i++) {
-        float u = x + (float)i * step * per_nm;
-        int off = u < 0.0f || y < 0.0f || u >= (float)FL_RAIN_PX ||
-                  y >= (float)FL_RAIN_PX;
-        out[i] = off ? 0u : fl_rain_between(r, (int32_t)(u * 65536.0f),
-                                            (int32_t)(y * 65536.0f));
+    memset(out, 0, (size_t)count);
+    if (line < 0 || (r->wet[line] | r->wet[line + 1]) == 0u) return;
+    for (int i = 0; i < count; i++, u += by) {
+        const uint8_t *p;
+
+        if (u < 0 || u >> 16 >= FL_RAIN_PX - 1) continue;
+        p = r->level + line * FL_RAIN_PX + (u >> 16);
+        if ((p[0] | p[1] | p[FL_RAIN_PX] | p[FL_RAIN_PX + 1]) != 0u) {
+            out[i] = fl_rain_between(p, (u >> 8) & 255, fy);
+        }
     }
 }
 

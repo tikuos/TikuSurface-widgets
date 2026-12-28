@@ -1089,6 +1089,27 @@ static void wh_redraw(void *ctx, uint32_t id)
     if (hc->px && hc->paint) hc->paint(hc->paint_ctx, id, &hc->surf);
 }
 
+/** @brief Make the next hosts take frames, as the board's desktop does. */
+static int wh_framed;
+
+/** @brief Create the test window of a widget that owns its frame. */
+static uint32_t wh_open(void *ctx, const char *title, int w, int h)
+{
+    return wh_open_drawn(ctx, title, w, h, NULL, NULL);
+}
+
+/** @brief Take a frame of the widget. */
+static int wh_frame(void *ctx, uint32_t id, const uint32_t *px, int w, int h)
+{
+    w_host_t *hc = ctx;
+
+    (void)id;
+    hc->redraws++;
+    if (w != hc->surf.w || h != hc->surf.h) return -1;
+    memcpy(hc->px, px, (size_t)w * (size_t)h * sizeof *px);
+    return 0;
+}
+
 /** @brief Answer the placement request for the simulated window. */
 static int wh_place(void *ctx, uint32_t id, int placement)
 {
@@ -1152,8 +1173,13 @@ static void init_host(w_host_t *hc, tiku_app_services_t *svcs)
     memset(hc, 0, sizeof *hc);
     memset(svcs, 0, sizeof *svcs);
     svcs->ctx = hc;
-    svcs->open_drawn = wh_open_drawn;
-    svcs->redraw = wh_redraw;
+    if (wh_framed) {
+        svcs->open = wh_open;
+        svcs->frame = wh_frame;
+    } else {
+        svcs->open_drawn = wh_open_drawn;
+        svcs->redraw = wh_redraw;
+    }
     svcs->place = wh_place;
     svcs->sizeable = wh_sizeable;
 }
@@ -2401,7 +2427,8 @@ enum {
     MAP_X = 18, MAP_Y = 75, MAP_W = 439, MAP_H = 355, MAP_CX = 237,
     MAP_CY = 252, MAP_R = 174, MAP_RIGHT = MAP_X + MAP_W,
     MAP_BOTTOM = MAP_Y + MAP_H, COL_X = 469, COL_W = 185, COL_LINE = 19,
-    ZOOM_Y = 276, ZOOM_IN_X = 628, ZOOM_OUT_X = 495
+    ZOOM_Y = 276, ZOOM_IN_X = 628, ZOOM_OUT_X = 495,
+    FL_W_TEST = 672, FL_H_TEST = 446
 };
 #define AT_X(x) (MAP_CX + (x) * MAP_R / 144)
 #define AT_Y(y) (MAP_CY + (y) * MAP_R / 144)
@@ -2759,7 +2786,9 @@ static void test_flights_rain_data(void)
         px[0] = 0xffff4400u;
         px[1] = 0x00ff4400u;
         px[2] = 0xffff4400u;
+        memset(r.wet, 1, sizeof r.wet);
         fl_rain_convert(&r, px);
+        for (unsigned i = 0u; i < FL_RAIN_PX; i++) CHECK(!r.wet[i] == (i > 0u));
         CHECK(r.level[0] == 56u && r.level[1] == 0u && r.level[2] == 56u);
         CHECK(r.level[3] == 0u);
     }
@@ -2769,6 +2798,7 @@ static void test_flights_rain_data(void)
      * compared with the projection computed without the approximations of
      * fl_rain_row(). */
     for (int down = 0; down < 2; down++) {
+        memset(r.wet, 1, sizeof r.wet);
         for (unsigned i = 0u; i < sizeof r.level; i++) {
             r.level[i] = (uint8_t)(down ? i / FL_RAIN_PX : i % FL_RAIN_PX);
         }
@@ -2803,8 +2833,43 @@ static void test_flights_rain_data(void)
         }
     }
 
+    /* One pixel with rain gives each sample between it and its neighbours
+     * its share, and no other sample a level. */
+    memset(r.level, 0, sizeof r.level);
+    memset(r.wet, 0, sizeof r.wet);
+    r.level[100 * FL_RAIN_PX + 90] = 240u;
+    r.wet[100] = 1u;
+    r.lat = r.lon = 0.0f;
+    r.zoom = 7;
+    {
+        double size = 256.0 * 128.0, step = 360.0 / size * 60.0;
+        int sides = 0;
+
+        for (int down = -12; down <= 12; down++) {
+            double y = 100.0 + down / 8.0;
+            double up = (127.5 - y) * 2.0 * 3.14159265358979 / size;
+            double lat = atan(sinh(up)) * 57.2957795130823;
+            double wide = 1.0 / cos(0.5 * lat / 57.2957795130823);
+            uint8_t row[25];
+
+            fl_rain_row(&r, 0.0f, 0.0f, (float)(lat * 60.0),
+                        (float)((88.5 - 127.5) * step / wide),
+                        (float)(step / wide / 8.0), 25, row);
+            for (int i = 0; i < 25; i++) {
+                double x = 88.5 + i / 8.0;
+                double want = 240.0 * fmax(0.0, 1.0 - fabs(x - 90.0)) *
+                              fmax(0.0, 1.0 - fabs(y - 100.0));
+
+                CHECK(fabs(row[i] - want) < 4.0);
+                sides += want > 8.0;
+            }
+        }
+        CHECK(sides > 150);
+    }
+
     /* Points off the image have no level. */
     memset(r.level, 40, sizeof r.level);
+    memset(r.wet, 1, sizeof r.wet);
     r.lat = r.lon = 0.0f;
     r.zoom = 7;
     {
@@ -3357,7 +3422,7 @@ static void test_flights_map_data(void)
             size = 256.0 * (double)(1 << v.zoom);
             per = (double)map_nm[k] / MAP_R / 60.0 / cos(lat / 57.2957795130823) *
                   size / 360.0;
-            CHECK(per > 0.70 && per < 1.42);
+            CHECK(per > 0.68 && per < 1.39);
             CHECK(t.columns * t.rows <= 12);
             memset(map, 0, sizeof map);
 
@@ -3578,7 +3643,7 @@ static void test_flights_routes(const char *preview_dir)
     w_host_t hc;
     tiku_app_services_t svcs;
     fl_app_t *w;
-    int t, seen;
+    int t, seen = 0;
 
     /* The nearest aircraft's route follows the list, before the map. */
     map_clear();
@@ -3594,7 +3659,11 @@ static void test_flights_routes(const char *preview_dir)
     wh_redraw(&hc, 1u);
     CHECK(panel_line(&hc, 1, "Singapore Airlines", TIKU_C_TEXT));
     CHECK(panel_line(&hc, 2, "Route: loading", quiet));
-    run_ticks(app, w, &t, 10);
+    for (int i = 0; i < 40 && !w->routes[0].flight[0]; i++) {
+        seen = hc.redraws;
+        run_ticks(app, w, &t, 1);
+    }
+    CHECK(w->routes[0].flight[0] && hc.redraws == seen + 1);
     CHECK(panel_line(&hc, 1, "Singapore Airlines", TIKU_C_TEXT));
     CHECK(panel_line(&hc, 2, "From Singapore", TIKU_C_TEXT));
     CHECK(panel_line(&hc, 3, "To London", TIKU_C_TEXT));
@@ -3794,8 +3863,8 @@ static fl_app_t *reopen_flights(fl_app_t *w, w_host_t *hc,
 {
     char store[512];
 
-    read_store("/data/ts/flights", store, sizeof store);
     widget_flights_app.stop(w);
+    read_store("/data/ts/flights", store, sizeof store);
     free(hc->px);
     return start_flights(store, hc, svcs, t);
 }
@@ -3822,7 +3891,7 @@ static void test_flights_map(const char *preview_dir)
     w = start_flights("place=1.3521,103.8198\nrange=10\n", &hc, &svcs, &t);
     CHECK(!mhttp.tile_early && mhttp.reqs_seen >= 1);
     CHECK(strcmp(mhttp.tile_first,
-                 "https://tile.openstreetmap.org/11/1614/1016.png") == 0);
+                 "https://tile.openstreetmap.org/10/807/508.png") == 0);
     run_to_map(w, &t, 600);
     tiles = mhttp.tile_tries;
     CHECK(tiles >= 2 && tiles <= 12 && w->png == NULL);
@@ -3981,7 +4050,7 @@ static void test_flights_map(const char *preview_dir)
     run_ticks(app, w, &t, 2);
     CHECK(!fl_map_drawn(w));
     run_to_map(w, &t, 900);
-    CHECK(strncmp(mhttp.tile_url, "http://tile.example/tiles/11/", 29u) == 0);
+    CHECK(strncmp(mhttp.tile_url, "http://tile.example/tiles/10/", 29u) == 0);
     CHECK(map_matches(w->map, 1.3541, 103.8198, 10.0, w->view.zoom, 0u) >
           30000);
     write_store("/data/ts/flights", "place=1.3541,103.8198;;;off\nrange=10\n");
@@ -4085,9 +4154,11 @@ static void test_flights_map(const char *preview_dir)
     seen = mhttp.tile_tries;
     for (unsigned k = 6u; k > 0u; k--) {
         tap_range(w, k - 1u);
-        run_ticks(app, w, &t, 3);
+        run_ticks(app, w, &t, 2);
         CHECK(mhttp.tile_tries == seen);
     }
+    run_ticks(app, w, &t, 1);
+    CHECK(mhttp.tile_tries == seen + 1);
     app->stop(w);
     free(hc.px);
 
@@ -4168,6 +4239,7 @@ static void test_flights_map(const char *preview_dir)
 
         tap_range(w, k);
         run_to_map(w, &t, 1200);
+        run_ticks(app, w, &t, 16);
         for (int i = 0; i < FL_RANGES; i++) {
             long a = map_size(map_nm[i], 'a'), b = map_size(map_nm[i], 'b');
             long c = map_size(map_nm[i], 'c');
@@ -4250,6 +4322,378 @@ static void test_flights_map(const char *preview_dir)
     app->stop(w);
     CHECK(rmdir(map_file(5, 'b')) == 0);
     free(hc.px);
+    map_clear();
+    mhttp.tiles = MOCK_TILE_NONE;
+}
+
+/**
+ * @brief Send one pointer event and check that it redraws the rectangle
+ *        @p r of the widget's frame as a full repaint does, and no pixel
+ *        outside it.
+ */
+static void check_part(fl_app_t *w, w_host_t *hc, tiku_event_type_t type,
+                       int x, int y, tiku_rect_t r)
+{
+    static tiku_rgb_t part[FL_W_TEST * FL_H_TEST];
+    tiku_surface_t *frame = w->core.win.frame;
+    tiku_event_t ev = { .type = type, .button = 1u, .x = x, .y = y };
+    int outside = 0, inside = 0, before = hc->redraws;
+
+    CHECK(frame && frame->w == FL_W_TEST && frame->h == FL_H_TEST);
+    for (int i = 0; i < FL_W_TEST * FL_H_TEST; i++) frame->px[i] = 0x01020304u;
+    (void)widget_flights_app.event(w, &ev);
+    CHECK(hc->redraws == before + 1);
+    memcpy(part, hc->px, sizeof part);
+    wsdk_redraw(&w->core.win);
+    for (int row = 0; row < FL_H_TEST; row++) {
+        for (int col = 0; col < FL_W_TEST; col++) {
+            tiku_rgb_t is = part[row * FL_W_TEST + col];
+
+            if (wsdk_pt_in(r, col, row)) {
+                inside += is != hc->px[row * FL_W_TEST + col];
+            } else {
+                outside += is != 0x01020304u;
+            }
+        }
+    }
+    CHECK(inside == 0 && outside == 0);
+    CHECK(frame->clip.w == FL_W_TEST && frame->clip.h == FL_H_TEST);
+}
+
+/**
+ * @brief Compare a view with another of the same centre, whose pixels are
+ *        @p ratio times closer. Count the pixels that differ from it where
+ *        it is known, and in @p known those compared.
+ */
+static int guess_differs(const uint8_t *map, const uint8_t *from, double ratio,
+                         int *known)
+{
+    int wrong = 0;
+
+    *known = 0;
+    for (int y = 0; y < MAP_H; y++) {
+        int v = (int)floor((y - MAP_H / 2) * ratio + 0.5) + MAP_H / 2;
+        for (int x = 0; x < MAP_W; x++) {
+            int u = (int)floor((x - MAP_W / 2) * ratio + 0.5) + MAP_W / 2;
+
+            if (u < 0 || v < 0 || u >= MAP_W || v >= MAP_H) continue;
+            if (!(from[v * MAP_W + u] & FL_MAP_KNOWN)) continue;
+            *known += 1;
+            wrong += (map[y * MAP_W + x] & 15u) != (from[v * MAP_W + u] & 15u);
+        }
+    }
+    return wrong;
+}
+
+/** @brief Load tiles of the view until @p most are done. */
+static void run_to_tiles(fl_app_t *w, int *t, int most)
+{
+    for (int i = 0; i < 400 && __builtin_popcount(w->tiles_done) < most; i++) {
+        run_ticks(&widget_flights_app, w, t, 1);
+    }
+    CHECK(__builtin_popcount(w->tiles_done) == most && !w->map_ready);
+}
+
+/** @brief Return whether two views have the same map, without the rain. */
+static int same_view(const uint8_t *a, const uint8_t *b)
+{
+    int differ = 0;
+
+    for (int i = 0; i < MAP_W * MAP_H; i++) {
+        differ += (a[i] & 15u) != (b[i] & 15u);
+    }
+    return differ == 0;
+}
+
+/** @brief What a press redraws, what a zoom shows, and when it is saved. */
+static void test_flights_zoom(void)
+{
+    static const tiku_rect_t in = { ZOOM_IN_X - 26, ZOOM_Y - 22, 52, 44 };
+    static const tiku_rect_t out = { ZOOM_OUT_X - 26, ZOOM_Y - 22, 52, 44 };
+    static uint8_t near[MAP_W * MAP_H], far[MAP_W * MAP_H];
+    static uint8_t part[MAP_W * MAP_H];
+    static const uint8_t empty[MAP_W * MAP_H];
+    const tiku_app_descriptor_t *app = &widget_flights_app;
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    char store[512], text[512];
+    fl_app_t *w;
+    tiku_rect_t sync;
+    int t, known, total, drawn, tries;
+
+    /* What is known stays, and the rest comes without rain from the pixel
+     * at the same place. The count is that of the pixels without either. */
+    for (int k = 0; k < 4; k++) {
+        static const float ratio[] = { 0.4f, 1.0f, 2.0f, 2.5f };
+        int none = 0;
+
+        for (int i = 0; i < MAP_W * MAP_H; i++) {
+            near[i] = (uint8_t)(i * 7 % 256) | FL_MAP_KNOWN;
+            part[i] = i % 5 == 0 ? 0x5bu : 0u;
+        }
+        near[MAP_H / 2 * MAP_W + MAP_W / 2] = 0u;
+        total = fl_view_scale(near, ratio[k], part);
+        known = 0;
+        for (int i = 0; i < MAP_W * MAP_H; i++) {
+            int u = (int)floor((i % MAP_W - MAP_W / 2) * (double)ratio[k] +
+                               0.5) + MAP_W / 2;
+            int v = (int)floor((i / MAP_W - MAP_H / 2) * (double)ratio[k] +
+                               0.5) + MAP_H / 2;
+            int on = u >= 0 && v >= 0 && u < MAP_W && v < MAP_H;
+            unsigned want = i % 5 == 0 ? 0x5bu
+                                       : on ? near[v * MAP_W + u] & 15u : 0u;
+
+            known += part[i] != want;
+            none += (want & FL_MAP_KNOWN) == 0u;
+        }
+        CHECK(known == 0 && total == none && none > 0);
+    }
+
+    /* A press and its end redraw one button, in each theme. */
+    map_clear();
+    mhttp.tiles = MOCK_TILE_CELLS;
+    wh_framed = 1;
+    w = start_flights("place=28.5,77.1\nrange=10\n", &hc, &svcs, &t);
+    run_to_map(w, &t, 900);
+    run_ticks(app, w, &t, 200);
+    CHECK(fl_rain_drawn(w) && w->table[w->live].count > 0u);
+    sync = wnet_frame((tiku_rect_t){ 0, 0, hc.surf.w, hc.surf.h }).sync_btn;
+    for (int theme = 0; theme < 3; theme++) {
+        tiku_theme_set(theme == 0 ? NULL : theme == 1 ? tiku_theme_dark()
+                                                      : tiku_theme_mono());
+        check_part(w, &hc, TIKU_EVENT_POINTER_DOWN, ZOOM_IN_X, ZOOM_Y, in);
+        CHECK(w->pressed == 0);
+        check_part(w, &hc, TIKU_EVENT_POINTER_UP, ZOOM_IN_X, ZOOM_Y - 60, in);
+        CHECK(w->pressed == -1 && w->range == 3u);
+        check_part(w, &hc, TIKU_EVENT_POINTER_DOWN, ZOOM_OUT_X, ZOOM_Y, out);
+        check_part(w, &hc, TIKU_EVENT_DEACTIVATED, 0, 0, out);
+        CHECK(w->pressed == -1);
+        check_part(w, &hc, TIKU_EVENT_POINTER_DOWN, sync.x + 9, sync.y + 9,
+                   sync);
+        check_part(w, &hc, TIKU_EVENT_POINTER_UP, 2, 2, sync);
+        CHECK(!w->core.sync_pressed);
+    }
+    tiku_theme_set(NULL);
+
+    /* A closer range shows the present map, enlarged, in the first drawing.
+     * The settings file has the range 3 s later, and not while a button is
+     * held. */
+    memcpy(near, w->map, sizeof near);
+    read_store("/data/ts/flights", store, sizeof store);
+    CHECK(strstr(store, "range=10\n") != NULL);
+    drawn = hc.redraws;
+    tap_zoom(w, 1);
+    CHECK(hc.redraws == drawn + 2 && w->range == 2u && !w->map_ready);
+    CHECK(fl_map_drawn(w) && guess_differs(w->map, near, 0.5, &known) == 0);
+    CHECK(known == MAP_W * MAP_H);
+    CHECK(memcmp(hc.px, w->core.win.frame->px,
+                 (size_t)hc.surf.w * (size_t)hc.surf.h * sizeof *hc.px) == 0);
+    run_ticks(app, w, &t, 14);
+    read_store("/data/ts/flights", text, sizeof text);
+    CHECK(strcmp(text, store) == 0);
+    run_ticks(app, w, &t, 1);
+    read_store("/data/ts/flights", text, sizeof text);
+    CHECK(strstr(text, "range=5\n") != NULL);
+    tap_zoom(w, 1);
+    {
+        tiku_event_t ev = { .type = TIKU_EVENT_POINTER_DOWN, .button = 1u,
+                            .x = ZOOM_IN_X, .y = ZOOM_Y };
+        (void)app->event(w, &ev);
+        run_ticks(app, w, &t, 40);
+        read_store("/data/ts/flights", store, sizeof store);
+        CHECK(strcmp(text, store) == 0);
+        ev.type = TIKU_EVENT_DEACTIVATED;
+        (void)app->event(w, &ev);
+        run_ticks(app, w, &t, 1);
+        read_store("/data/ts/flights", store, sizeof store);
+        CHECK(strstr(store, "range=2\n") != NULL);
+    }
+
+    /* Closing the window saves the range, but not over a newer setting. A
+     * setting that arrives after a zoom is followed. */
+    tap_zoom(w, 0);
+    app->stop(w);
+    free(hc.px);
+    read_store("/data/ts/flights", store, sizeof store);
+    CHECK(strstr(store, "range=5\n") != NULL);
+    for (int i = 0; i < 2; i++) {
+        w = start_flights("place=28.5,77.1\nrange=10\n", &hc, &svcs, &t);
+        tap_zoom(w, 1);
+        write_store("/data/ts/flights", "place=10.004,20.004\nrange=25\n");
+        if (i == 1) run_ticks(app, w, &t, 2);
+        CHECK(w->range == (i == 1 ? 4u : 2u) && w->range_unsaved == (i == 0));
+        app->stop(w);
+        free(hc.px);
+        read_store("/data/ts/flights", store, sizeof store);
+        CHECK(strstr(store, "place=10.004,20.004\n") != NULL &&
+              strstr(store, "range=25\n") != NULL);
+    }
+
+    /* A farther range has the present map in its middle and nothing around
+     * it. The tiles are requested one right after the other. */
+    map_clear();
+    w = open_flights("place=28.5,77.1\nrange=10\n", &hc, &svcs, &t);
+    mhttp.aircraft = "{\"ac\":[]}";
+    run_to_map(w, &t, 900);
+    run_ticks(app, w, &t, 200);
+    memcpy(near, w->map, sizeof near);
+    tap_zoom(w, 0);
+    CHECK(guess_differs(w->map, near, 2.5, &known) == 0);
+    CHECK(known > MAP_W * MAP_H * 15 / 100 && known < MAP_W * MAP_H * 17 / 100);
+    total = 0;
+    for (int i = 0; i < MAP_W * MAP_H; i++) {
+        total += (w->map[i] & FL_MAP_KNOWN) != 0u;
+    }
+    CHECK(total == known && fl_map_drawn(w));
+    {
+        fl_tiles_t all = fl_view_tiles(&w->view);
+
+        total = all.columns * all.rows;
+        CHECK(total >= 6);
+    }
+    tries = mhttp.tile_tries;
+    for (int i = 0; i < 400 && !w->map_ready; i++) {
+        uint32_t done = w->tiles_done;
+
+        run_ticks(app, w, &t, 1);
+        CHECK(w->tiles_done == done || w->map_ready ||
+              (w->core.fetch.id != 0u && w->ask == FL_ASK_TILE));
+    }
+    CHECK(w->map_ready && mhttp.tile_tries == tries + total);
+    CHECK(map_matches(w->map, 28.5, 77.1, 25.0, w->view.zoom, 0u) > 30000);
+    run_ticks(app, w, &t, 200);
+
+    /* A view that is left before its last tile goes on where it was, and
+     * shows the same meanwhile, also when both zooms come together. */
+    tap_range(w, 5u);
+    CHECK(guess_differs(w->map, empty, 1.0, &known) == 0 && known == 0);
+    for (int turn = 0; turn < 3; turn++) {
+        int open;
+
+        run_to_tiles(w, &t, 1 + turn);
+        memcpy(part, w->map, sizeof part);
+        open = w->core.fetch.id != 0u;
+        tries = mhttp.tile_tries - open;
+        known = (int)w->tiles_done;
+        tap_range(w, 4u);
+        CHECK(!mhttp.active && w->map_ready);
+        if (turn > 0) run_ticks(app, w, &t, 2);
+        CHECK((w->left == NULL) == (turn > 0));
+        tap_range(w, 5u);
+        CHECK((int)w->tiles_done == known && !w->map_ready);
+        CHECK(same_view(w->map, part) && fl_map_drawn(w));
+        CHECK(w->packed[5].bytes != NULL && w->packed[5].done == w->tiles_done);
+        CHECK((w->maps_unsaved >> 5 & 1u) == 0u && w->png == NULL);
+        mhttp.tile_tries = tries;
+    }
+    {
+        fl_tiles_t all = fl_view_tiles(&w->view);
+        int from = mhttp.tile_tries, done = __builtin_popcount(w->tiles_done);
+
+        run_to_map(w, &t, 900);
+        CHECK(mhttp.tile_tries == from + all.columns * all.rows - done);
+    }
+    CHECK(map_matches(w->map, 28.5, 77.1, 50.0, w->view.zoom, 0u) > 30000);
+    CHECK(w->packed[5].done == FL_WHOLE);
+    memcpy(far, w->map, sizeof far);
+
+    /* An old view that lacks some of its new tiles stays whole when it is
+     * left. */
+    run_ticks(app, w, &t, 20);
+    CHECK(w->maps_unsaved == 0u);
+    w->packed[5].made -= 31u * 86400u;
+    tap_range(w, 4u);
+    mhttp.tiles = MOCK_TILE_OTHER;
+    tap_range(w, 5u);
+    run_to_tiles(w, &t, 2);
+    CHECK(!same_view(w->map, far));
+    tap_range(w, 4u);
+    run_ticks(app, w, &t, 1);
+    CHECK(w->left == NULL && w->packed[5].done == FL_WHOLE);
+    w->packed[5].made += 31u * 86400u;
+    tap_range(w, 5u);
+    CHECK(w->map_ready && same_view(w->map, far));
+    mhttp.tiles = MOCK_TILE_CELLS;
+
+    /* A view with some tiles only is no source for a closer one. */
+    tap_range(w, 6u);
+    run_to_tiles(w, &t, 1);
+    tap_range(w, 3u);
+    run_ticks(app, w, &t, 1);
+    CHECK(w->packed[6].bytes && w->packed[6].done != FL_WHOLE);
+    CHECK(w->map_ready && same_view(w->map, near));
+    for (int i = 4; i <= 5; i++) {
+        free(w->packed[i].bytes);
+        w->packed[i].bytes = NULL;
+        (void)remove(map_file(map_nm[i], 'a'));
+    }
+    tap_zoom(w, 0);
+    CHECK(guess_differs(w->map, near, 2.5, &known) == 0);
+    total = 0;
+    for (int i = 0; i < MAP_W * MAP_H; i++) {
+        total += (w->map[i] & FL_MAP_KNOWN) != 0u;
+    }
+    CHECK(total == known);
+    run_to_map(w, &t, 900);
+    tap_zoom(w, 0);
+    run_to_map(w, &t, 900);
+    CHECK(same_view(w->map, far));
+
+    /* Between two ranges that are kept, the middle comes from the closer one
+     * and the rest from the farther one. */
+    run_ticks(app, w, &t, 20);
+    app->stop(w);
+    free(hc.px);
+    (void)remove(map_file(25, 'a'));
+    w = open_flights("place=28.5,77.1\nrange=10\n", &hc, &svcs, &t);
+    mhttp.aircraft = "{\"ac\":[]}";
+    run_ticks(app, w, &t, 200);
+    CHECK(w->map_ready && same_view(w->map, near) && mhttp.tile_tries == 0);
+    tap_zoom(w, 0);
+    CHECK(guess_differs(w->map, near, 2.5, &known) == 0);
+    CHECK(known > MAP_W * MAP_H * 15 / 100);
+    drawn = guess_differs(w->map, far, 0.5, &total);
+    CHECK(total == MAP_W * MAP_H && drawn > 0 && drawn < known);
+
+    /* A finished view is written when no zoom is recent, or at the end. */
+    CHECK(map_size(25, 'a') == 0);
+    w->settled_us = 0;
+    run_ticks(app, w, &t, 1);
+    w->settled_us = (int64_t)t * 200000LL;
+    for (int i = 0; i < 400 && !w->map_ready; i++) {
+        w->settled_us = (int64_t)t * 200000LL;
+        run_ticks(app, w, &t, 1);
+    }
+    CHECK(w->map_ready && w->maps_unsaved == 1u << 4 && map_size(25, 'a') == 0);
+    memcpy(part, w->map, sizeof part);
+    app->stop(w);
+    free(hc.px);
+    CHECK(map_size(25, 'a') > 1000);
+    w = open_flights("place=28.5,77.1\nrange=25\n", &hc, &svcs, &t);
+    run_ticks(app, w, &t, 200);
+    CHECK(w->map_ready && same_view(w->map, part) && mhttp.tile_tries == 0);
+    CHECK(w->maps_unsaved == 0u && !w->range_unsaved);
+
+    /* A place that changes leaves nothing of the views of the last one,
+     * finished and not yet written, or left. */
+    (void)remove(map_file(50, 'a'));
+    tap_zoom(w, 0);
+    for (int i = 0; i < 400 && !w->map_ready; i++) {
+        w->settled_us = (int64_t)t * 200000LL;
+        run_ticks(app, w, &t, 1);
+    }
+    CHECK(w->maps_unsaved == 1u << 5);
+    tap_zoom(w, 0);
+    run_to_tiles(w, &t, 1);
+    tap_zoom(w, 1);
+    CHECK(w->left != NULL && w->left_range == 6u);
+    write_store("/data/ts/flights", "place=-33.9,151.2\nrange=10\n");
+    run_ticks(app, w, &t, 1);
+    CHECK(!fl_map_drawn(w) && w->left == NULL && w->maps_unsaved == 0u);
+    for (int i = 0; i < FL_RANGES; i++) CHECK(w->packed[i].bytes == NULL);
+    app->stop(w);
+    free(hc.px);
+    wh_framed = 0;
     map_clear();
     mhttp.tiles = MOCK_TILE_NONE;
 }
@@ -4425,6 +4869,7 @@ int main(int argc, char **argv)
     test_flights_sources(preview_dir);
     test_flights_locality(preview_dir);
     test_flights_map(preview_dir);
+    test_flights_zoom();
     test_flights_routes(preview_dir);
     test_flights_credits(preview_dir);
     test_settings_followed();

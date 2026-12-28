@@ -76,6 +76,8 @@
 #define FL_ROUTE_GAP     20u     /**< Units from a route to the next one */
 #define FL_LIMITED_WAIT  900u    /**< Units to wait after status 429 */
 #define FL_CHECK_US      1000000LL
+#define FL_SETTLE_US     600000LL    /**< Time from a zoom to the requests */
+#define FL_SAVE_US       2400000LL   /**< Time from then to a write */
 #define FL_TAP_PX        16      /**< Farthest a tap may be from a mark */
 #define FL_NAMES         24      /**< Most callsigns drawn on the map */
 #define FL_FIXED         4       /**< Texts that are part of the map */
@@ -194,6 +196,7 @@ static void fl_save(fl_app_t *st)
         (void)wsdk_write_file(FL_STORE_PATH, buf, (size_t)n);
         st->core.cfg_stamp = wsdk_file_stamp(FL_STORE_PATH);
     }
+    st->range_unsaved = 0u;
 }
 
 /** @brief Return the digest of the tiles' address that a saved view has. */
@@ -202,13 +205,16 @@ static uint32_t fl_map_server(const fl_app_t *st)
     return tiku_crc32(0u, st->tiles, strlen(st->tiles));
 }
 
-/** @brief Free the packed views. */
+/** @brief Free the views that are kept in memory. */
 static void fl_map_forget(fl_app_t *st)
 {
     for (unsigned i = 0u; i < FL_RANGES; i++) {
         free(st->packed[i].bytes);
         st->packed[i].bytes = NULL;
     }
+    free(st->left);
+    st->left = NULL;
+    st->maps_unsaved = 0u;
 }
 
 /**
@@ -226,6 +232,7 @@ static int fl_load(fl_app_t *st)
         snprintf(setting, sizeof setting, "%s", FL_DEFAULT);
     }
     st->range = FL_RANGE_PLACE;
+    st->range_unsaved = 0u;
     if (fl_kv_float("range", &nm)) {
         for (unsigned i = 0u; i < FL_RANGES; i++) {
             if (nm == (float)fl_range_nm[i]) st->range = (uint8_t)i;
@@ -636,22 +643,35 @@ static void fl_map_save(const fl_app_t *st, unsigned range)
     free(back);
 }
 
-/** @brief Keep the view shown, packed, in memory and in the store. */
-static void fl_map_keep(fl_app_t *st)
+/** @brief Keep a view of a range, packed, with the tiles in @p done. One that
+ *         has them all is to be written to the store. */
+static void fl_map_keep(fl_app_t *st, unsigned range, const uint8_t *map,
+                        uint32_t done)
 {
-    fl_packed_t *p = &st->packed[st->view_range];
+    fl_packed_t *p = &st->packed[range];
     uint8_t *room = malloc(sizeof st->map);
-    size_t len = room ? fl_map_pack(st->map, room, sizeof st->map) : 0u;
+    size_t len = room ? fl_map_pack(map, room, sizeof st->map) : 0u;
 
+    st->maps_unsaved &= (uint8_t)~(1u << range);
     free(p->bytes);
     p->bytes = len > 0u ? malloc(len) : NULL;
     if (p->bytes) {
         memcpy(p->bytes, room, len);
         p->len = (uint32_t)len;
+        p->done = done;
         p->made = (uint32_t)time(NULL);
-        fl_map_save(st, st->view_range);
+        if (done == FL_WHOLE) st->maps_unsaved |= (uint8_t)(1u << range);
     }
     free(room);
+}
+
+/** @brief Pack the view that was left before its last tile. */
+static void fl_map_stow(fl_app_t *st)
+{
+    if (!st->left) return;
+    fl_map_keep(st, st->left_range, st->left, st->left_done);
+    free(st->left);
+    st->left = NULL;
 }
 
 /**
@@ -675,23 +695,79 @@ static int fl_map_find(fl_app_t *st, unsigned range)
     }
     p->len = head.len;
     p->made = head.made;
+    p->done = FL_WHOLE;
     return 1;
 }
 
 /**
+ * @brief Fill what is not known of the view until its tiles arrive: from
+ *        @p old, the view shown before of the range @p from, and then from
+ *        the views kept of farther ranges. @p old may be NULL.
+ */
+static void fl_map_guess(fl_app_t *st, const uint8_t *old, unsigned from)
+{
+    float step = (float)fl_range_nm[st->range];
+    int all = FL_MAP_W * FL_MAP_H, left = all;
+
+    if (old) left = fl_view_scale(old, step / (float)fl_range_nm[from], st->map);
+    for (unsigned i = st->range + 1u; left > 0 && i < FL_RANGES; i++) {
+        const fl_packed_t *p = &st->packed[i];
+        uint8_t *other;
+
+        if (!fl_map_find(st, i) || p->done != FL_WHOLE) continue;
+        other = malloc(sizeof st->map);
+        if (!other) break;
+        fl_map_unpack(p->bytes, p->len, other);
+        left = fl_view_scale(other, step / (float)fl_range_nm[i], st->map);
+        free(other);
+    }
+    if (left < all) st->map_some = 1u;
+}
+
+/**
+ * @brief Return a copy of the view shown, or NULL if there is none. One that
+ *        lacks tiles is also left for fl_map_stow().
+ */
+static uint8_t *fl_map_leave(fl_app_t *st)
+{
+    uint8_t *old;
+
+    if (st->view_range >= FL_RANGES || !st->map_some) return NULL;
+    old = malloc(sizeof st->map);
+    if (!old) return NULL;
+    memcpy(old, st->map, sizeof st->map);
+    if (!st->map_ready && st->tiles_done != 0u &&
+        (!st->packed[st->view_range].bytes ||
+         st->packed[st->view_range].done != FL_WHOLE)) {
+        st->left = old;
+        st->left_done = st->tiles_done;
+        st->left_range = st->view_range;
+    }
+    return old;
+}
+
+/**
  * @brief Set the view to the place and the range, with the map that is kept
- *        for them. Tiles are requested if there is none or it is old.
+ *        for them. Tiles are requested for what it lacks or if it is old.
  */
 static void fl_map_show(fl_app_t *st, int64_t now_us)
 {
     int moved = st->view.lat != st->lat || st->view_lon != st->lon;
     uint32_t now = (uint32_t)time(NULL);
+    unsigned from = st->view_range;
+    uint8_t *old = NULL;
 
     if (!st->have_geo || (st->view_range == st->range && !moved)) return;
     if (st->core.fetch.id != 0u && st->ask == FL_ASK_TILE) {
         wnet_fetch_cancel(&st->core.fetch);
+        fl_drop_png(st);
     }
-    if (moved) fl_map_forget(st);
+    if (moved) {
+        fl_map_forget(st);
+    } else {
+        fl_map_stow(st);
+        old = fl_map_leave(st);
+    }
     memset(st->map, 0, sizeof st->map);
     st->rain_key = 0u;
     st->tiles_done = 0u;
@@ -700,15 +776,24 @@ static void fl_map_show(fl_app_t *st, int64_t now_us)
     st->view_lon = st->lon;
     fl_view_init(&st->view, st->lat, st->lon, fl_step(st));
     st->map_ready = st->tiles[0] == '\0' || st->view.zoom == 0;
-    if (st->map_ready) return;
-    if (fl_map_find(st, st->range)) {
+    if (!st->map_ready) {
         const fl_packed_t *p = &st->packed[st->range];
-        fl_map_unpack(p->bytes, p->len, st->map);
-        st->map_some = 1u;
-        st->map_ready = now < p->made || now - p->made < FL_MAP_AGE;
+        int kept = fl_map_find(st, st->range);
+
+        if (kept) {
+            fl_map_unpack(p->bytes, p->len, st->map);
+            st->map_some = 1u;
+            if (p->done != FL_WHOLE) {
+                st->tiles_done = p->done;
+                fl_view_only(&st->view, p->done, st->map);
+            } else {
+                st->map_ready = now < p->made || now - p->made < FL_MAP_AGE;
+            }
+        }
+        if (!kept || p->done != FL_WHOLE) fl_map_guess(st, old, from);
+        wnet_sched_now(&st->map_sched, now_us);
     }
-    wnet_sched_now(&st->map_sched, now_us);
-    st->map_sched.due += FL_GAP;
+    if (old != st->left) free(old);
 }
 
 /** @brief Request the next tile. Return zero if the request cannot start. */
@@ -738,10 +823,10 @@ static void fl_map_done(fl_app_t *st, int ok, unsigned status, int64_t now_us)
     tiku_image_free(&image);
     st->tiles_done |= 1u << st->tile;
     st->map_some = 1u;
-    wnet_sched_ok(&st->map_sched, now_us, 1u);
+    wnet_sched_ok(&st->map_sched, now_us, 0u);
     if (fl_view_next(&st->view, st->tiles_done) < 0) {
         st->map_ready = 1u;
-        fl_map_keep(st);
+        fl_map_keep(st, st->view_range, st->map, FL_WHOLE);
     }
     wsdk_redraw(&st->core.win);
 }
@@ -1426,6 +1511,36 @@ static void fl_draw_zoom(tiku_surface_t *s, const fl_app_t *st,
               TIKU_C_TEXT);
 }
 
+/** @brief Draw the map and the aircraft on it, unless the clip has no part
+ *         of them. */
+static void fl_draw_view(tiku_surface_t *s, fl_app_t *st, const fl_layout_t *l,
+                         const fl_mark_t *marks, unsigned count,
+                         tiku_rgb_t accent)
+{
+    const fl_air_t *described = fl_described(st, marks, count);
+    tiku_rect_t used[FL_FIXED + FL_NAMES];
+    tiku_rgb_t round = described && strcmp(described->hex, st->chosen) == 0
+                           ? TIKU_C_TEXT
+                           : tiku_dim(TIKU_C_TEXT, TIKU_C_DOC);
+
+    tiku_clip_set(s, l->map);
+    if (s->clip.w > 0 && s->clip.h > 0) {
+        fl_draw_map(s, st, l, accent, used);
+        fl_draw_names(s, st, l, marks, count, used);
+        for (unsigned i = count; i-- > 0u;) {
+            if (fl_busy(st)) fl_draw_mark(s, &marks[i], fl_dry(), 2);
+            fl_draw_mark(s, &marks[i], fl_colour(st, marks[i].air), 0);
+            if (marks[i].air == described) {
+                tiku_ring_arc(s, marks[i].x, marks[i].y, 9, 8, 1000, round);
+            }
+        }
+        if (st->credit == FL_CREDIT_ALL) {
+            fl_draw_credits(s, st, l, tiku_rgb_mix(TIKU_C_DOC, accent, 110u));
+        }
+    }
+    tiku_clip_reset(s);
+}
+
 /** @brief Draw the map and the column beside it. */
 static void fl_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 {
@@ -1434,9 +1549,7 @@ static void fl_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     fl_mark_t marks[FL_ROWS];
     unsigned count = fl_marks(st, &l, marks);
     const fl_table_t *t = &st->table[st->live];
-    const fl_air_t *chosen = fl_table_find(t, st->chosen);
     const fl_air_t *described = fl_described(st, marks, count);
-    tiku_rect_t used[FL_FIXED + FL_NAMES];
     tiku_rgb_t accent = wsdk_color(TIKU_RGB(0x0e, 0x74, 0x90));
     char badge[12];
 
@@ -1446,24 +1559,7 @@ static void fl_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     wnet_paint_frame(s, &l.frame, (tiku_rect_t){ 0, 0, s->w, s->h }, "Flights",
                      st->have_air ? badge : NULL, accent, fl_caption(st),
                      st->core.status, st->core.sync_pressed);
-    tiku_clip_set(s, l.map);
-    fl_draw_map(s, st, &l, accent, used);
-    fl_draw_names(s, st, &l, marks, count, used);
-    for (unsigned i = count; i-- > 0u;) {
-        if (fl_busy(st)) {
-            fl_draw_mark(s, &marks[i], fl_dry(), 2);
-        }
-        fl_draw_mark(s, &marks[i], fl_colour(st, marks[i].air), 0);
-        if (marks[i].air == described) {
-            tiku_ring_arc(s, marks[i].x, marks[i].y, 9, 8, 1000,
-                          chosen ? TIKU_C_TEXT
-                                 : tiku_dim(TIKU_C_TEXT, TIKU_C_DOC));
-        }
-    }
-    if (st->credit == FL_CREDIT_ALL) {
-        fl_draw_credits(s, st, &l, tiku_rgb_mix(TIKU_C_DOC, accent, 110u));
-    }
-    tiku_clip_reset(s);
+    fl_draw_view(s, st, &l, marks, count, accent);
     tiku_frame(s, l.map, tiku_rgb_mix(TIKU_C_DOC, accent, 110u));
     fl_draw_legend(s, st, &l);
     fl_draw_zoom(s, st, &l);
@@ -1561,7 +1657,8 @@ static void fl_route_done(fl_app_t *st, int ok, unsigned status,
 static void fl_set_range(fl_app_t *st, unsigned range)
 {
     st->range = (uint8_t)range;
-    fl_save(st);
+    st->range_unsaved = 1u;
+    st->settled_us = st->core.last_poll_us + FL_SETTLE_US;
     fl_map_show(st, st->core.last_poll_us);
     if (st->have_air && fl_need_nm(st) > st->loaded_nm && !st->limited &&
         st->source != FL_SRC_URL) {
@@ -1618,14 +1715,26 @@ static int fl_zoom_hit(const fl_app_t *st, const fl_layout_t *l, int x, int y)
     return -1;
 }
 
+/** @brief Redraw a zoom button after a change of its press. */
+static void fl_redraw_button(fl_app_t *st, const fl_layout_t *l, int button)
+{
+    wsdk_redraw_part(&st->core.win, l->zoom[button]);
+}
+
 /** @brief Act on a press released where it began. */
 static int fl_event(void *state, const tiku_event_t *ev)
 {
     fl_app_t *st = state;
     fl_layout_t l = fl_layout();
+    uint8_t held = st->core.sync_pressed;
+    int synced;
 
     if (wsdk_common_event(&st->core.win, ev)) return 1;
-    if (wnet_sync_event(&l.frame, ev, &st->core.sync_pressed, &st->core.win)) {
+    synced = wnet_sync_event(&l.frame, ev, &st->core.sync_pressed, NULL);
+    if (st->core.sync_pressed != held) {
+        wsdk_redraw_part(&st->core.win, l.frame.sync_btn);
+    }
+    if (synced) {
         st->answered = 0u;
         st->map_refused = 0u;
         wnet_sched_now(&st->map_sched, st->core.last_poll_us);
@@ -1635,15 +1744,16 @@ static int fl_event(void *state, const tiku_event_t *ev)
     if (ev->type == TIKU_EVENT_POINTER_DOWN && ev->button == 1u) {
         st->pressed = (int8_t)fl_zoom_hit(st, &l, ev->x, ev->y);
         st->map_pressed = (uint8_t)wsdk_pt_in(l.map, ev->x, ev->y);
-        if (st->pressed >= 0) wsdk_redraw(&st->core.win);
+        if (st->pressed >= 0) fl_redraw_button(st, &l, st->pressed);
     } else if (ev->type == TIKU_EVENT_POINTER_UP) {
-        if (st->pressed >= 0) {
-            if (fl_zoom_hit(st, &l, ev->x, ev->y) == st->pressed) {
-                fl_set_range(st, st->pressed == 0 ? st->range - 1u
-                                                  : st->range + 1u);
-            }
-            st->pressed = -1;
+        int button = st->pressed;
+
+        st->pressed = -1;
+        if (button >= 0 && fl_zoom_hit(st, &l, ev->x, ev->y) == button) {
+            fl_set_range(st, button == 0 ? st->range - 1u : st->range + 1u);
             wsdk_redraw(&st->core.win);
+        } else if (button >= 0) {
+            fl_redraw_button(st, &l, button);
         }
         if (st->map_pressed && wsdk_pt_in(l.map, ev->x, ev->y)) {
             fl_tap(st, &l, ev->x, ev->y);
@@ -1651,10 +1761,10 @@ static int fl_event(void *state, const tiku_event_t *ev)
         }
         st->map_pressed = 0u;
     } else if (ev->type == TIKU_EVENT_DEACTIVATED) {
-        if (st->pressed >= 0) {
-            st->pressed = -1;
-            wsdk_redraw(&st->core.win);
-        }
+        int button = st->pressed;
+
+        st->pressed = -1;
+        if (button >= 0) fl_redraw_button(st, &l, button);
         st->map_pressed = 0u;
     }
     return 0;
@@ -1702,14 +1812,16 @@ static void fl_pump(fl_app_t *st, int64_t now_us)
 }
 
 /**
- * @brief Start the request that is due. The aircraft come first whenever they
- *        are due. After their first attempt follow the route of the aircraft
+ * @brief Start the request that is due, but none right after a zoom, which
+ *        another one may follow. The aircraft come first whenever they are
+ *        due. After their first attempt follow the route of the aircraft
  *        described, the map and the rain.
  */
 static void fl_request(fl_app_t *st, int64_t now_us)
 {
     wnet_core_t *c = &st->core;
 
+    if (now_us < st->settled_us) return;
     if (!st->have_geo && (st->kind == FL_PLACE_BARE || st->answered)) return;
     if (st->source != FL_SRC_BAD && wnet_sched_due(&c->sched, now_us) &&
         WNET_UNITS(now_us) - st->started >= FL_GAP) {
@@ -1760,6 +1872,24 @@ static void fl_credit(fl_app_t *st, int64_t now_us)
     }
 }
 
+/**
+ * @brief Write the range or one finished view to the store, when no zoom has
+ *        been made for a while: a write holds up the window's events.
+ */
+static void fl_put_away(fl_app_t *st, int64_t now_us)
+{
+    unsigned range = 0u;
+
+    if (st->pressed >= 0 || now_us < st->settled_us + FL_SAVE_US) return;
+    if (st->range_unsaved) {
+        fl_save(st);
+    } else if (st->maps_unsaved != 0u) {
+        while ((st->maps_unsaved >> range & 1u) == 0u) range++;
+        st->maps_unsaved &= (uint8_t)~(1u << range);
+        fl_map_save(st, range);
+    }
+}
+
 /** @brief Follow the settings file, the open request and the schedule. */
 static void fl_tick(void *state, int64_t now_us)
 {
@@ -1774,20 +1904,29 @@ static void fl_tick(void *state, int64_t now_us)
         wsdk_redraw(&c->win);
     }
     fl_map_show(st, now_us);
+    fl_map_stow(st);
     if (c->fetch.id != 0u) fl_pump(st, now_us);
-    else fl_request(st, now_us);
+    if (c->fetch.id == 0u) fl_request(st, now_us);
+    fl_put_away(st, now_us);
     fl_credit(st, now_us);
     fl_follow(st, now_us);
     wnet_core_caption(c, now_us);
 }
 
-/** @brief End the open request and free the window state. */
+/** @brief End the open request, write what is not saved and free the state. */
 static void fl_stop(void *state)
 {
     fl_app_t *st = state;
 
     if (!st) return;
     wnet_core_stop(&st->core);
+    if (st->range_unsaved &&
+        wsdk_file_stamp(FL_STORE_PATH) == st->core.cfg_stamp) {
+        fl_save(st);
+    }
+    for (unsigned i = 0u; i < FL_RANGES; i++) {
+        if ((st->maps_unsaved >> i & 1u) != 0u) fl_map_save(st, i);
+    }
     fl_drop_png(st);
     fl_map_forget(st);
     free(st);

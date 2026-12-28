@@ -29,6 +29,7 @@
 #define FL_MAP_W         439      /**< Size of the view, in pixels */
 #define FL_MAP_H         355
 #define FL_TILE_PX       256      /**< Width and height of a tile */
+#define FL_TILE_LEAST    0.69f    /**< Least tile pixels per view pixel */
 #define FL_TILE_ZOOM_MAX 16
 #define FL_MAP_LAT_MAX   80.0f    /**< Farthest latitude that has a map */
 #define FL_MAP_COLOURS   8
@@ -95,7 +96,7 @@ static inline int32_t fl_floor(float v)
 
 /**
  * @brief Set the view centred at @p lat, @p lon. Its zoom is the one with
- *        0.71 to 1.41 tile pixels per pixel of the view.
+ *        0.69 to 1.38 tile pixels per pixel of the view.
  */
 static inline void fl_view_init(fl_view_t *v, float lat, float lon, float step)
 {
@@ -110,7 +111,7 @@ static inline void fl_view_init(fl_view_t *v, float lat, float lon, float step)
     do {
         v->zoom++;
         world *= 2.0f;
-    } while (per * world < 0.7071068f && v->zoom < FL_TILE_ZOOM_MAX);
+    } while (per * world < FL_TILE_LEAST && v->zoom < FL_TILE_ZOOM_MAX);
     x = (lon + 180.0f) / 360.0f * world;
     y = (0.5f - fl_mercator(lat) / (2.0f * WSDK_PI)) * world;
     v->tile_x = fl_floor(x);
@@ -312,6 +313,58 @@ static inline void fl_view_take(const fl_view_t *v, int number,
     }
 }
 
+/** @brief Clear the pixels of @p map outside the tiles set in @p done. */
+static inline void fl_view_only(const fl_view_t *v, uint32_t done, uint8_t *map)
+{
+    fl_tiles_t t = fl_view_tiles(v);
+
+    for (int row = 0; row < FL_MAP_H; row++, map += FL_MAP_W) {
+        float x, y, step;
+        int first;
+
+        fl_view_row(v, row, &x, &y, &step);
+        first = (fl_floor(y / FL_TILE_PX) - t.top) * t.columns - t.left;
+        for (int i = 0; i < FL_MAP_W; i++) {
+            float at = (x + (float)i * step) / FL_TILE_PX;
+            int number = first + (int)fl_floor(at);
+
+            if (number < 0 || number > 31 || (done >> number & 1u) == 0u) {
+                map[i] = 0u;
+            }
+        }
+    }
+}
+
+/**
+ * @brief Fill the pixels of @p map that are not known from another view of
+ *        the same centre. @p ratio is the distance of the pixels of @p map
+ *        divided by that of @p from. Return the count of pixels that are
+ *        still not known.
+ */
+static inline int fl_view_scale(const uint8_t *from, float ratio, uint8_t *map)
+{
+    int32_t by = (int32_t)(ratio * 65536.0f + 0.5f);
+    int left = 0;
+
+    for (int row = 0; row < FL_MAP_H; row++, map += FL_MAP_W) {
+        int32_t y = FL_MAP_H / 2 + (((row - FL_MAP_H / 2) * by + 32768) >> 16);
+        int32_t x = -(FL_MAP_W / 2) * by + 32768;
+        int on = y >= 0 && y < FL_MAP_H;
+
+        for (int i = 0; i < FL_MAP_W; i++, x += by) {
+            int32_t at = FL_MAP_W / 2 + (x >> 16);
+
+            if ((map[i] & FL_MAP_KNOWN) != 0u) continue;
+            if (on && at >= 0 && at < FL_MAP_W) {
+                map[i] = from[y * FL_MAP_W + at] &
+                         (FL_MAP_COLOUR | FL_MAP_KNOWN);
+            }
+            left += (map[i] & FL_MAP_KNOWN) == 0u;
+        }
+    }
+    return left;
+}
+
 /*---------------------------------------------------------------------------*/
 /* PACKING                                                                   */
 /*---------------------------------------------------------------------------*/
@@ -398,7 +451,8 @@ static inline size_t fl_map_pack(const uint8_t *map, uint8_t *out, size_t cap)
     return n;
 }
 
-/** @brief Unpack a view that fl_map_pack() has packed, without rain. */
+/** @brief Unpack a view that fl_map_pack() has packed, without rain. Each
+ *         pixel is known afterwards. */
 static inline void fl_map_unpack(const uint8_t *in, size_t len, uint8_t *map)
 {
     fl_coder_t c;

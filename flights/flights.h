@@ -23,6 +23,7 @@
 
 #include "flights_map.h"
 #include "flights_rain.h"
+#include "flights_route.h"
 #include "tiku_image.h"
 #include "widget_net.h"
 
@@ -32,7 +33,7 @@
 
 #define FL_ROWS          256u     /**< Aircraft kept from one reply */
 #define FL_RANGES        7
-#define FL_BODY_CAP      2048u    /**< Bytes kept of a place search reply */
+#define FL_BODY_CAP      4096u    /**< Bytes kept of a place search reply */
 #define FL_NM_PER_DEG    60.0f    /**< Nautical miles per degree of latitude */
 #define FL_PNG_CAP       131072u  /**< Largest image accepted, in bytes */
 #define FL_RAIN_OLD      3420u    /**< Units after which a frame is not drawn */
@@ -78,8 +79,16 @@ typedef enum {
     FL_ASK_AIRCRAFT,
     FL_ASK_FRAME,     /**< The index of the rain radar */
     FL_ASK_RAIN,      /**< The image of one radar frame */
-    FL_ASK_TILE       /**< One tile of the map */
+    FL_ASK_TILE,      /**< One tile of the map */
+    FL_ASK_ROUTE      /**< The airports of one flight */
 } fl_ask_t;
+
+/** @brief What the map shows of the sources that it is made from. */
+typedef enum {
+    FL_CREDIT_NONE = 0,   /**< A button */
+    FL_CREDIT_LINE,       /**< The source of the map */
+    FL_CREDIT_ALL         /**< A list of all */
+} fl_credit_t;
 
 /** @brief One aircraft, placed in nautical miles from the centre. */
 typedef struct {
@@ -193,6 +202,17 @@ typedef struct {
     uint32_t    tiles_done;    /**< Bits of the tiles sampled */
     int         tile;          /**< Number of the tile requested */
     fl_packed_t packed[FL_RANGES];
+
+    wnet_sched_t route_sched;
+    fl_route_t  route;         /**< Flight of the open route request */
+    float       route_lat;     /**< Position of its aircraft */
+    float       route_lon;
+    float       route_track;   /**< Its track, or -1 if unknown */
+    fl_route_t  routes[FL_ROUTES];
+
+    uint8_t     credit;        /**< fl_credit_t */
+    uint8_t     credited;      /**< The map's source has been shown */
+    int64_t     credit_end;    /**< Tick time when the credit is folded */
     uint8_t     map[FL_MAP_W * FL_MAP_H];  /**< FL_MAP_* of each pixel */
 } fl_app_t;
 
@@ -692,6 +712,15 @@ static inline const char *fl_caption(const fl_app_t *st)
     }
     if (st->limited) return "Request limit reached";
     return st->name[0] ? st->name : st->place;
+}
+
+/** @brief Return the state of a flight's route while it has no cities. */
+static inline const char *fl_route_text(const fl_app_t *st,
+                                        const fl_route_t *route)
+{
+    return route                    ? "Route unknown"
+           : st->route_sched.failed ? "Route: no data"
+                                    : "Route: loading";
 }
 
 /** @brief Return the credit for the coordinates of the place. */

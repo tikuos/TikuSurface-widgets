@@ -26,8 +26,8 @@
 /* CONSTANTS AND MACROS                                                      */
 /*---------------------------------------------------------------------------*/
 
-#define FL_MAP_W         379      /**< Size of the view, in pixels */
-#define FL_MAP_H         293
+#define FL_MAP_W         439      /**< Size of the view, in pixels */
+#define FL_MAP_H         355
 #define FL_TILE_PX       256      /**< Width and height of a tile */
 #define FL_TILE_ZOOM_MAX 16
 #define FL_MAP_LAT_MAX   80.0f    /**< Farthest latitude that has a map */

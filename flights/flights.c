@@ -47,38 +47,53 @@
  *
  * The tiles come from OpenStreetMap's server, whose policy
  * (https://operations.osmfoundation.org/policies/tiles/) asks for a credit
- * on the map and for tiles that are kept for at least 7 days. A view is
- * requested once and kept packed: in memory while the window is open, and
+ * on the map and for tiles that are kept for at least 7 days. The credit
+ * folds into a button after 5 s, which the guidelines allow
+ * (https://osmfoundation.org/wiki/Licence/Attribution_Guidelines). A view
+ * is requested once and kept packed: in memory while the window is open, and
  * the last ones in the settings store. It is requested again after 30 days.
+ *
+ * The routes are the standing data of Virtual Radar Server, CC0 1.0, which
+ * adsb.lol serves as one file per callsign. They are kept for an hour.
  *
  * RainViewer adds a radar frame every 10 minutes. Its index is read every
  * 285 units, and an image is requested if the frame or the zoom is new.
  */
 
-#define FL_W             592
-#define FL_H             384
-#define FL_RADIUS        144     /**< Pixels from the centre to the range */
-#define FL_ZOOM_H        40
+#define FL_W             672
+#define FL_H             446
+#define FL_RADIUS        174     /**< Pixels from the centre to the range */
+#define FL_ZOOM_H        44
 #define FL_ZOOM_W        52      /**< Width of a zoom button */
-#define FL_LINE_H        17
-#define FL_NOTE_H        15      /**< Line of the legends and the sources */
+#define FL_LINE_H        19
+#define FL_NOTE_H        15      /**< Line of the legends and the credits */
 #define FL_RAIN_REFRESH  285u
 #define FL_IMAGE_FILE    "/tmp/flights-image.png"
 #define FL_STORE_PATH    "/data/ts/flights"
 #define FL_DEFAULT       "Singapore"
 #define FL_SLOT          7u
 #define FL_GAP           2u      /**< Least units between request starts */
+#define FL_ROUTE_GAP     20u     /**< Units from a route to the next one */
 #define FL_LIMITED_WAIT  900u    /**< Units to wait after status 429 */
 #define FL_CHECK_US      1000000LL
 #define FL_TAP_PX        16      /**< Farthest a tap may be from a mark */
 #define FL_NAMES         24      /**< Most callsigns drawn on the map */
 #define FL_FIXED         4       /**< Texts that are part of the map */
-#define FL_MAP_MAGIC     0x314d4c46u  /**< Start of a file with a view */
-#define FL_MAP_PART      16000u  /**< Bytes of a view in one file */
+#define FL_LINES         9       /**< Most lines that describe an aircraft */
+#define FL_INFO_PX       16      /**< Width and height of the button's mark */
+#define FL_INFO_TAP      36      /**< Width and height that can be tapped */
+#define FL_CREDIT_US     5000000LL   /**< Time that the map's source shows */
+#define FL_LIST_US       15000000LL  /**< Time that the list shows */
+#define FL_MAP_MAGIC     0x324d4c46u  /**< Start of a file with a view */
+#define FL_MAP_PART      16000u  /**< Most bytes of a view in one file */
+#define FL_MAP_FILES     3       /**< Most files of a view */
 #define FL_MAP_STORE     49152u  /**< Most bytes of all views in the store */
 #define FL_MAP_AGE       (30u * 86400u)  /**< Seconds that a view is used */
 #define FL_RANGE_PLACE   5u      /**< Range at first: 50 nautical miles */
 #define FL_RANGE_CODE    2u      /**< Range for a new postcode: 5 */
+
+/** @brief Notice that the licence of the map's data asks for. */
+#define FL_MAP_CREDIT    "\xc2\xa9 OpenStreetMap contributors"
 
 /** @brief Schedule units between refreshes, by fl_source_t. */
 static const uint16_t fl_refresh[] = { 180u, 30u, 10u, 180u };
@@ -102,7 +117,7 @@ typedef struct {
     tiku_rect_t  range;    /**< The range, between them */
     tiku_rect_t  heights;  /**< Altitude colours */
     tiku_rect_t  rain;     /**< Rain colours and the age of the frame */
-    tiku_rect_t  sources;
+    tiku_rect_t  info;     /**< Part of the map that opens the credits */
     int          cx;       /**< Position of the place on the map */
     int          cy;
 } fl_layout_t;
@@ -120,17 +135,19 @@ static fl_layout_t fl_layout(void)
     l.cy = l.map.y + FL_MAP_H / 2;
     x = l.map.x + l.map.w + 12;
     w = l.frame.sub.x + l.frame.sub.w - x;
-    l.detail = (tiku_rect_t){ x, l.map.y, w, 6 * FL_LINE_H };
-    l.range = (tiku_rect_t){ x + FL_ZOOM_W, l.detail.y + l.detail.h + 3,
+    l.detail = (tiku_rect_t){ x, l.map.y, w, FL_LINES * FL_LINE_H };
+    l.range = (tiku_rect_t){ x + FL_ZOOM_W, l.detail.y + l.detail.h + 8,
                              w - 2 * FL_ZOOM_W, FL_ZOOM_H };
     l.zoom[0] = (tiku_rect_t){ x + w - FL_ZOOM_W, l.range.y, FL_ZOOM_W,
                                FL_ZOOM_H };
     l.zoom[1] = (tiku_rect_t){ x, l.range.y, FL_ZOOM_W, FL_ZOOM_H };
-    l.heights = (tiku_rect_t){ x, l.range.y + FL_ZOOM_H + 5, w, 3 * FL_NOTE_H };
-    l.rain = (tiku_rect_t){ x, l.heights.y + l.heights.h + 4, w,
-                            2 * FL_NOTE_H + 12 };
-    l.sources = (tiku_rect_t){ x, l.map.y + l.map.h - 3 * FL_NOTE_H, w,
+    l.heights = (tiku_rect_t){ x, l.range.y + FL_ZOOM_H + 10, w,
                                3 * FL_NOTE_H };
+    l.rain = (tiku_rect_t){ x, l.heights.y + l.heights.h + 8, w,
+                            2 * FL_NOTE_H + 12 };
+    l.info = (tiku_rect_t){ l.map.x + l.map.w - FL_INFO_TAP,
+                            l.map.y + l.map.h - FL_INFO_TAP, FL_INFO_TAP,
+                            FL_INFO_TAP };
     return l;
 }
 
@@ -464,22 +481,31 @@ static int fl_image_read(fl_app_t *st, tiku_image_t *image)
 /* MAP                                                                       */
 /*---------------------------------------------------------------------------*/
 
-/** @brief Start of the first of the two files that keep a packed view. */
+/** @brief Start of the first of the files that keep a packed view. */
 typedef struct {
     uint32_t magic;
     int32_t  lat;    /**< Centre, in 1/10000 of a degree */
     int32_t  lon;
     uint32_t made;   /**< See fl_packed_t */
     uint32_t server; /**< CRC-32 of the address of the tiles */
-    uint32_t len;    /**< Bytes after this start, in both files */
+    uint32_t len;    /**< Bytes after this start, in all files */
     uint32_t crc;    /**< CRC-32 of those bytes */
 } fl_map_head_t;
 
-/** @brief Write the path of the first or the second file of a range's view. */
-static void fl_map_path(unsigned range, int second, char *out, size_t cap)
+/** @brief Write the path of one of the files of a range's view. */
+static void fl_map_path(unsigned range, int file, char *out, size_t cap)
 {
-    snprintf(out, cap, FL_STORE_PATH "-map%u%s", (unsigned)fl_range_nm[range],
-             second ? "b" : "a");
+    snprintf(out, cap, FL_STORE_PATH "-map%u%c", (unsigned)fl_range_nm[range],
+             'a' + file);
+}
+
+/** @brief Return how many of a view's last @p left bytes a file holds. */
+static uint32_t fl_map_share(int file, uint32_t left)
+{
+    uint32_t most = FL_MAP_PART -
+                    (file == 0 ? (uint32_t)sizeof(fl_map_head_t) : 0u);
+
+    return left < most ? left : most;
 }
 
 /** @brief Remove the files of a range's view. */
@@ -487,8 +513,8 @@ static void fl_map_remove(unsigned range)
 {
     char path[48];
 
-    for (int second = 0; second < 2; second++) {
-        fl_map_path(range, second, path, sizeof path);
+    for (int file = 0; file < FL_MAP_FILES; file++) {
+        fl_map_path(range, file, path, sizeof path);
         (void)unlink(WSDK_MAP_PATH(path));
     }
 }
@@ -515,24 +541,29 @@ static int fl_map_open(unsigned range, fl_map_head_t *head, uint8_t **bytes)
 {
     uint8_t *all = NULL;
     char path[48];
-    uint32_t first;
     int fd, ok;
 
     fl_map_path(range, 0, path, sizeof path);
     fd = open(WSDK_MAP_PATH(path), O_RDONLY);
     if (fd < 0) return 0;
     ok = fl_read_all(fd, head, sizeof *head) && head->magic == FL_MAP_MAGIC &&
-         head->len > 0u && head->len <= 2u * FL_MAP_PART - sizeof *head;
+         head->len > 0u &&
+         head->len <= FL_MAP_FILES * FL_MAP_PART - sizeof *head;
     if (ok && bytes) {
-        first = FL_MAP_PART - (uint32_t)sizeof *head;
-        if (first > head->len) first = head->len;
+        uint32_t at = 0u;
+
         all = malloc(head->len);
-        ok = all && fl_read_all(fd, all, first);
-        if (ok && first < head->len) {
-            (void)close(fd);
-            fl_map_path(range, 1, path, sizeof path);
-            fd = open(WSDK_MAP_PATH(path), O_RDONLY);
-            ok = fd >= 0 && fl_read_all(fd, all + first, head->len - first);
+        ok = all != NULL;
+        for (int file = 0; ok && at < head->len; file++) {
+            uint32_t share = fl_map_share(file, head->len - at);
+
+            if (file > 0) {
+                (void)close(fd);
+                fl_map_path(range, file, path, sizeof path);
+                fd = open(WSDK_MAP_PATH(path), O_RDONLY);
+            }
+            ok = fd >= 0 && fl_read_all(fd, all + at, share);
+            at += share;
         }
         ok = ok && tiku_crc32(0u, all, head->len) == head->crc;
         if (ok) *bytes = all;
@@ -549,29 +580,32 @@ static int32_t fl_units(float degrees)
 }
 
 /**
- * @brief Save the packed view of a range. The oldest of the others are
- *        removed until all fit in FL_MAP_STORE, and files that do not read
- *        back whole are removed.
+ * @brief Save the packed view of a range. Files without a view that can be
+ *        read are removed, and then the oldest of the other views until all
+ *        fit in FL_MAP_STORE.
  */
 static void fl_map_save(const fl_app_t *st, unsigned range)
 {
     const fl_packed_t *p = &st->packed[range];
     fl_map_head_t head, other;
-    uint32_t first = FL_MAP_PART - (uint32_t)sizeof head, total;
+    uint32_t at = fl_map_share(0, p->len), total;
     uint8_t *part, *back = NULL;
     unsigned oldest;
     char path[48];
     int ok;
 
     fl_map_remove(range);
-    if (p->len > 2u * FL_MAP_PART - sizeof head) return;
+    if (p->len > FL_MAP_FILES * FL_MAP_PART - sizeof head) return;
     do {
         uint32_t made = UINT32_MAX;
 
         oldest = FL_RANGES;
         total = p->len;
         for (unsigned i = 0u; i < FL_RANGES; i++) {
-            if (!fl_map_open(i, &other, NULL)) continue;
+            if (!fl_map_open(i, &other, NULL)) {
+                fl_map_remove(i);
+                continue;
+            }
             total += other.len;
             if (other.made < made) {
                 made = other.made;
@@ -581,21 +615,22 @@ static void fl_map_save(const fl_app_t *st, unsigned range)
         if (total > FL_MAP_STORE && oldest < FL_RANGES) fl_map_remove(oldest);
     } while (total > FL_MAP_STORE && oldest < FL_RANGES);
 
-    if (first > p->len) first = p->len;
     head = (fl_map_head_t){ FL_MAP_MAGIC, fl_units(st->lat), fl_units(st->lon),
                             p->made, fl_map_server(st), p->len,
                             tiku_crc32(0u, p->bytes, p->len) };
-    part = malloc(sizeof head + first);
+    part = malloc(sizeof head + at);
     if (!part) return;
     memcpy(part, &head, sizeof head);
-    memcpy(part + sizeof head, p->bytes, first);
+    memcpy(part + sizeof head, p->bytes, at);
     fl_map_path(range, 0, path, sizeof path);
-    ok = wsdk_write_file(path, (const char *)part, sizeof head + first) == 0;
+    ok = wsdk_write_file(path, (const char *)part, sizeof head + at) == 0;
     free(part);
-    if (ok && first < p->len) {
-        fl_map_path(range, 1, path, sizeof path);
-        ok = wsdk_write_file(path, (const char *)p->bytes + first,
-                             p->len - first) == 0;
+    for (int file = 1; ok && at < p->len; file++) {
+        uint32_t share = fl_map_share(file, p->len - at);
+
+        fl_map_path(range, file, path, sizeof path);
+        ok = wsdk_write_file(path, (const char *)p->bytes + at, share) == 0;
+        at += share;
     }
     if (!ok || !fl_map_open(range, &other, &back)) fl_map_remove(range);
     free(back);
@@ -864,6 +899,15 @@ static unsigned fl_marks(const fl_app_t *st, const fl_layout_t *l,
     return n;
 }
 
+/** @brief Return the tapped aircraft, or else the nearest on the map. */
+static const fl_air_t *fl_described(const fl_app_t *st, const fl_mark_t *marks,
+                                    unsigned count)
+{
+    const fl_air_t *chosen = fl_table_find(&st->table[st->live], st->chosen);
+
+    return chosen ? chosen : count ? marks[0].air : NULL;
+}
+
 /** @brief Return the digest of all that movement changes in the drawing. */
 static uint32_t fl_digest(const fl_app_t *st)
 {
@@ -1085,8 +1129,21 @@ static void fl_label(tiku_surface_t *s, const fl_app_t *st, int x, int y,
     wsdk_text(s, sf, x, y, text, ink);
 }
 
+/** @brief Draw the letter i in a circle, the button of the credits. */
+static void fl_draw_info(tiku_surface_t *s, tiku_rect_t r, tiku_rgb_t edge)
+{
+    tiku_rgb_t ink = tiku_dim(TIKU_C_TEXT, TIKU_C_DOC);
+    int cx = r.x + r.w / 2, cy = r.y + r.h / 2, half = r.w / 2;
+
+    tiku_fill_circle(s, cx, cy, half, TIKU_C_DOC);
+    tiku_ring_arc(s, cx, cy, half, half - 1, 1000, edge);
+    tiku_fill(s, (tiku_rect_t){ cx - 1, cy - 4, 2, 2 }, ink);
+    tiku_fill(s, (tiku_rect_t){ cx - 1, cy - 1, 2, 6 }, ink);
+}
+
 /**
- * @brief Draw the ground, the rings, their labels and the map's credit.
+ * @brief Draw the ground, the rings, their labels and, at the lower right,
+ *        the map's credit or the button that it folds into.
  *        @p used receives the FL_FIXED rectangles that the labels cover.
  */
 static void fl_draw_map(tiku_surface_t *s, fl_app_t *st, const fl_layout_t *l,
@@ -1095,9 +1152,12 @@ static void fl_draw_map(tiku_surface_t *s, fl_app_t *st, const fl_layout_t *l,
     const tiku_font_t *sf = wsdk_small_font();
     tiku_rgb_t ring = tiku_rgb_mix(TIKU_C_DOC, accent, 110u);
     tiku_rgb_t cross = tiku_rgb_mix(TIKU_C_DOC, accent, 60u);
+    const tiku_rect_t info = { l->map.x + l->map.w - 3 - FL_INFO_PX,
+                               l->map.y + l->map.h - 3 - FL_INFO_PX,
+                               FL_INFO_PX, FL_INFO_PX };
     const char *text[FL_FIXED] = {
         "N", fl_ring_label[st->range][0], fl_ring_label[st->range][1],
-        fl_map_drawn(st) ? "\xc2\xa9 OpenStreetMap contributors" : ""
+        st->credit == FL_CREDIT_LINE ? FL_MAP_CREDIT : ""
     };
 
     fl_draw_ground(s, st, l->map);
@@ -1125,6 +1185,10 @@ static void fl_draw_map(tiku_surface_t *s, fl_app_t *st, const fl_layout_t *l,
         }
         fl_label(s, st, used[i].x, used[i].y, text[i],
                  tiku_dim(TIKU_C_TEXT, TIKU_C_DOC));
+    }
+    if (st->credit != FL_CREDIT_LINE) {
+        used[FL_FIXED - 1] = info;
+        fl_draw_info(s, info, ring);
     }
 }
 
@@ -1191,7 +1255,29 @@ static void fl_line(tiku_surface_t *s, const fl_layout_t *l, int *y,
     *y += FL_LINE_H;
 }
 
-/** @brief Describe an aircraft in at most six lines. */
+/** @brief Write the airline of a flight, and the cities of its route. */
+static void fl_draw_flight(tiku_surface_t *s, const fl_app_t *st,
+                           const fl_layout_t *l, int *y, const char *flight)
+{
+    const tiku_font_t *sf = wsdk_small_font();
+    const fl_route_t *route = fl_route_find(st->routes, flight);
+    char text[64];
+
+    if (fl_airline(flight, text, sizeof text)) {
+        fl_line(s, l, y, sf, text, TIKU_C_TEXT);
+    }
+    if (route && route->from[0]) {
+        snprintf(text, sizeof text, "From %s", route->from);
+        fl_line(s, l, y, sf, text, TIKU_C_TEXT);
+        snprintf(text, sizeof text, "To %s", route->to);
+        fl_line(s, l, y, sf, text, TIKU_C_TEXT);
+    } else {
+        fl_line(s, l, y, sf, fl_route_text(st, route),
+                tiku_dim(TIKU_C_TEXT, TIKU_C_DOC));
+    }
+}
+
+/** @brief Describe an aircraft in at most FL_LINES lines. */
 static void fl_draw_detail(tiku_surface_t *s, const fl_app_t *st,
                            const fl_layout_t *l, const fl_mark_t *m)
 {
@@ -1204,6 +1290,7 @@ static void fl_draw_detail(tiku_surface_t *s, const fl_app_t *st,
 
     fl_line(s, l, &y, tiku_font_bold(), fl_name(a),
             tiku_theme_achromatic() ? TIKU_C_TEXT : fl_colour(st, a));
+    if (fl_is_airline(a->flight)) fl_draw_flight(s, st, l, &y, a->flight);
     snprintf(text, sizeof text, "%s%s%s",
              a->type[0] ? a->type : "Type unknown",
              a->reg[0] ? "  " : "", a->reg);
@@ -1241,13 +1328,10 @@ static void fl_draw_detail(tiku_surface_t *s, const fl_app_t *st,
     }
 }
 
-/** @brief Draw the colours of altitude and rain, and the sources. */
+/** @brief Draw the colours of altitude and rain. */
 static void fl_draw_legend(tiku_surface_t *s, const fl_app_t *st,
                            const fl_layout_t *l)
 {
-    static const char *const source[] = {
-        "adsb.lol", "adsb.fi", "Receiver", "None"
-    };
     const tiku_font_t *sf = wsdk_small_font();
     tiku_rgb_t quiet = tiku_dim(TIKU_C_TEXT, TIKU_C_DOC);
     int y = l->rain.y + FL_NOTE_H + 2;
@@ -1272,12 +1356,42 @@ static void fl_draw_legend(tiku_surface_t *s, const fl_app_t *st,
     wsdk_text(s, sf, l->rain.x, y + 10, "Light", quiet);
     wsdk_text_right(s, sf, (tiku_rect_t){ l->rain.x, y + 10, l->rain.w,
                                           sf->height }, "Heavy", quiet);
-    snprintf(text, sizeof text, "Aircraft: %s", source[st->source]);
-    wsdk_text(s, sf, l->sources.x, l->sources.y, text, quiet);
-    wsdk_text(s, sf, l->sources.x, l->sources.y + FL_NOTE_H,
-              "Rain: RainViewer", quiet);
-    wsdk_text(s, sf, l->sources.x, l->sources.y + 2 * FL_NOTE_H,
-              fl_place_credit(st), quiet);
+}
+
+/** @brief List the sources over the lower part of the map. */
+static void fl_draw_credits(tiku_surface_t *s, const fl_app_t *st,
+                            const fl_layout_t *l, tiku_rgb_t edge)
+{
+    static const char *const source[] = {
+        "Aircraft: adsb.lol", "Aircraft: adsb.fi", "Aircraft: receiver", ""
+    };
+    const tiku_font_t *sf = wsdk_small_font();
+    const char *text[] = {
+        st->tiles[0] ? "Map: " FL_MAP_CREDIT : "",
+        st->tiles[0] ? "openstreetmap.org/copyright" : "",
+        source[st->source], "Routes: adsb.lol", "Rain: RainViewer",
+        fl_place_credit(st)
+    };
+    const int most = (int)(sizeof text / sizeof text[0]);
+    int lines = 0, w = 0;
+    tiku_rect_t r;
+
+    for (int i = 0; i < most; i++) {
+        int wide = tiku_text_width(sf, text[i]);
+        lines += text[i][0] != '\0';
+        if (wide > w) w = wide;
+    }
+    r = (tiku_rect_t){ l->map.x + l->map.w - w - 19,
+                       l->map.y + l->map.h - lines * FL_NOTE_H - 13, w + 16,
+                       lines * FL_NOTE_H + 10 };
+    tiku_fill(s, r, TIKU_C_DOC);
+    tiku_frame(s, r, edge);
+    for (int i = 0, y = r.y + 5; i < most; i++) {
+        if (text[i][0] == '\0') continue;
+        wsdk_text(s, sf, r.x + 8, y + (FL_NOTE_H - sf->height) / 2, text[i],
+                  TIKU_C_TEXT);
+        y += FL_NOTE_H;
+    }
 }
 
 /** @brief Return whether a zoom button leads to another range: the first to
@@ -1321,7 +1435,7 @@ static void fl_paint(void *ctx, uint32_t id, tiku_surface_t *s)
     unsigned count = fl_marks(st, &l, marks);
     const fl_table_t *t = &st->table[st->live];
     const fl_air_t *chosen = fl_table_find(t, st->chosen);
-    const fl_air_t *described = chosen ? chosen : count ? marks[0].air : NULL;
+    const fl_air_t *described = fl_described(st, marks, count);
     tiku_rect_t used[FL_FIXED + FL_NAMES];
     tiku_rgb_t accent = wsdk_color(TIKU_RGB(0x0e, 0x74, 0x90));
     char badge[12];
@@ -1346,6 +1460,9 @@ static void fl_paint(void *ctx, uint32_t id, tiku_surface_t *s)
                                  : tiku_dim(TIKU_C_TEXT, TIKU_C_DOC));
         }
     }
+    if (st->credit == FL_CREDIT_ALL) {
+        fl_draw_credits(s, st, &l, tiku_rgb_mix(TIKU_C_DOC, accent, 110u));
+    }
     tiku_clip_reset(s);
     tiku_frame(s, l.map, tiku_rgb_mix(TIKU_C_DOC, accent, 110u));
     fl_draw_legend(s, st, &l);
@@ -1360,6 +1477,77 @@ static void fl_paint(void *ctx, uint32_t id, tiku_surface_t *s)
                 st->have_air ? "No aircraft on the map" : "No aircraft loaded",
                 tiku_dim(TIKU_C_TEXT, TIKU_C_DOC));
     }
+}
+
+/*---------------------------------------------------------------------------*/
+/* ROUTE REQUESTS                                                            */
+/*---------------------------------------------------------------------------*/
+
+/**
+ * @brief Return the aircraft that is described if the route of its flight is
+ *        to be requested now, or NULL.
+ */
+static const fl_air_t *fl_route_wanted(fl_app_t *st, int64_t now_us)
+{
+    const fl_air_t *a;
+    const fl_route_t *route;
+
+    if (!st->route_sched.armed) wnet_sched_now(&st->route_sched, now_us);
+    if (!st->have_air || !wnet_sched_due(&st->route_sched, now_us)) return NULL;
+    {
+        fl_layout_t l = fl_layout();
+        fl_mark_t marks[FL_ROWS];
+        a = fl_described(st, marks, fl_marks(st, &l, marks));
+    }
+    if (a && fl_is_airline(a->flight)) {
+        route = fl_route_find(st->routes, a->flight);
+        if (!route || WNET_UNITS(now_us) - route->read >= FL_ROUTE_AGE) {
+            return a;
+        }
+    }
+    st->route_sched.due = WNET_UNITS(now_us) + 1u;
+    return NULL;
+}
+
+/** @brief Request the route of an aircraft's flight. */
+static void fl_route_start(fl_app_t *st, const fl_air_t *a, int64_t now_us)
+{
+    char url[96];
+
+    st->ask = FL_ASK_ROUTE;
+    st->body_len = 0u;
+    memset(&st->route, 0, sizeof st->route);
+    memcpy(st->route.flight, a->flight, sizeof st->route.flight);
+    st->route_lat = a->lat;
+    st->route_lon = a->lon;
+    st->route_track = (a->has & FL_HAS_TRACK) ? a->track : -1.0f;
+    fl_route_url(a->flight, url, sizeof url);
+    if (!wnet_fetch_start(&st->core.fetch, url)) {
+        wnet_sched_failed(&st->route_sched, now_us, 900u);
+    }
+}
+
+/**
+ * @brief Keep the route received. The service has no file, status 404, for a
+ *        flight that it does not know, which is kept as unknown.
+ */
+static void fl_route_done(fl_app_t *st, int ok, unsigned status,
+                          int64_t now_us)
+{
+    st->body[st->body_len] = '\0';
+    ok = ok && wnet_json_find(st->body, "_airports") != NULL;
+    if (!ok && status != 404u) {
+        wnet_sched_failed(&st->route_sched, now_us, 900u);
+    } else {
+        if (ok) {
+            (void)fl_route_read(st->body, st->route_lat, st->route_lon,
+                                st->route_track, &st->route);
+        }
+        st->route.read = WNET_UNITS(now_us);
+        fl_route_keep(st->routes, &st->route);
+        wnet_sched_ok(&st->route_sched, now_us, FL_ROUTE_GAP);
+    }
+    wsdk_redraw(&st->core.win);
 }
 
 /*---------------------------------------------------------------------------*/
@@ -1402,6 +1590,25 @@ static void fl_choose(fl_app_t *st, const fl_layout_t *l, int x, int y)
     }
 }
 
+/**
+ * @brief Act on a tap of the map: close the list of the sources if it is
+ *        open, open it from its button, or else choose an aircraft.
+ */
+static void fl_tap(fl_app_t *st, const fl_layout_t *l, int x, int y)
+{
+    if (st->credit == FL_CREDIT_ALL) {
+        st->credit = FL_CREDIT_NONE;
+    } else if (wsdk_pt_in(l->info, x, y)) {
+        st->credit = FL_CREDIT_ALL;
+        st->credit_end = st->core.last_poll_us + FL_LIST_US;
+    } else {
+        fl_choose(st, l, x, y);
+        if (!st->route_sched.failed) {
+            wnet_sched_now(&st->route_sched, st->core.last_poll_us);
+        }
+    }
+}
+
 /** @brief Return the zoom button at a position that can be used, or -1. */
 static int fl_zoom_hit(const fl_app_t *st, const fl_layout_t *l, int x, int y)
 {
@@ -1422,6 +1629,7 @@ static int fl_event(void *state, const tiku_event_t *ev)
         st->answered = 0u;
         st->map_refused = 0u;
         wnet_sched_now(&st->map_sched, st->core.last_poll_us);
+        wnet_sched_now(&st->route_sched, st->core.last_poll_us);
         wnet_sched_now(&st->core.sched, st->core.last_poll_us);
     }
     if (ev->type == TIKU_EVENT_POINTER_DOWN && ev->button == 1u) {
@@ -1438,7 +1646,7 @@ static int fl_event(void *state, const tiku_event_t *ev)
             wsdk_redraw(&st->core.win);
         }
         if (st->map_pressed && wsdk_pt_in(l.map, ev->x, ev->y)) {
-            fl_choose(st, &l, ev->x, ev->y);
+            fl_tap(st, &l, ev->x, ev->y);
             wsdk_redraw(&st->core.win);
         }
         st->map_pressed = 0u;
@@ -1474,25 +1682,29 @@ static void fl_pump(fl_app_t *st, int64_t now_us)
     wnet_core_t *c = &st->core;
     uint32_t id = c->fetch.id;
     int rain = st->ask == FL_ASK_FRAME || st->ask == FL_ASK_RAIN;
-    int tile = st->ask == FL_ASK_TILE;
+    int tile = st->ask == FL_ASK_TILE, route = st->ask == FL_ASK_ROUTE;
     wnet_result_t res = wnet_fetch_pump(&c->fetch, fl_sink, st);
 
     if (res == WNET_LOST) {
         wnet_sched_lost(rain ? &st->rain_sched
-                             : tile ? &st->map_sched : &c->sched, now_us);
+                             : tile ? &st->map_sched
+                             : route ? &st->route_sched : &c->sched, now_us);
     } else if (res == WNET_OK || res == WNET_FAILED) {
         tiku_app_http_status_t hs;
         tiku_app_http_poll(id, &hs);
         if (rain) fl_rain_done(st, res == WNET_OK, now_us);
         else if (tile) fl_map_done(st, res == WNET_OK, hs.status_code, now_us);
+        else if (route) {
+            fl_route_done(st, res == WNET_OK, hs.status_code, now_us);
+        }
         else fl_done(st, res == WNET_OK, hs.status_code, now_us);
     }
 }
 
 /**
- * @brief Start the request that is due. The map and then the rain follow the
- *        first attempt for the aircraft, which come first whenever they are
- *        due.
+ * @brief Start the request that is due. The aircraft come first whenever they
+ *        are due. After their first attempt follow the route of the aircraft
+ *        described, the map and the rain.
  */
 static void fl_request(fl_app_t *st, int64_t now_us)
 {
@@ -1505,6 +1717,12 @@ static void fl_request(fl_app_t *st, int64_t now_us)
             wnet_sched_failed(&c->sched, now_us, fl_refresh[st->source]);
         }
     } else if (st->have_geo && (c->sched.synced || c->sched.failed)) {
+        const fl_air_t *flown = fl_route_wanted(st, now_us);
+
+        if (flown) {
+            fl_route_start(st, flown, now_us);
+            return;
+        }
         if (!st->map_ready && !st->map_refused &&
             wnet_sched_due(&st->map_sched, now_us)) {
             if (!fl_map_start(st)) {
@@ -1525,6 +1743,23 @@ static void fl_request(fl_app_t *st, int64_t now_us)
     }
 }
 
+/**
+ * @brief Show the source of the map for a while when the window has its first
+ *        one, and fold what is shown when its time is over.
+ */
+static void fl_credit(fl_app_t *st, int64_t now_us)
+{
+    if (!st->credited && fl_map_drawn(st)) {
+        st->credited = 1u;
+        st->credit = FL_CREDIT_LINE;
+        st->credit_end = now_us + FL_CREDIT_US;
+        wsdk_redraw(&st->core.win);
+    } else if (st->credit != FL_CREDIT_NONE && now_us >= st->credit_end) {
+        st->credit = FL_CREDIT_NONE;
+        wsdk_redraw(&st->core.win);
+    }
+}
+
 /** @brief Follow the settings file, the open request and the schedule. */
 static void fl_tick(void *state, int64_t now_us)
 {
@@ -1541,6 +1776,7 @@ static void fl_tick(void *state, int64_t now_us)
     fl_map_show(st, now_us);
     if (c->fetch.id != 0u) fl_pump(st, now_us);
     else fl_request(st, now_us);
+    fl_credit(st, now_us);
     fl_follow(st, now_us);
     wnet_core_caption(c, now_us);
 }

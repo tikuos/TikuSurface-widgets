@@ -57,7 +57,7 @@ its file under `/data/ts/`, which Settings edits.
 | Widget | Setting | Service |
 | --- | --- | --- |
 | Air & UV | `place`: a name, or `latitude,longitude` in degrees | Open-Meteo geocoding, air quality and forecast |
-| Flights | `place`: as for Air & UV, or a postcode and its country, then optionally `;` and a source | Open-Meteo geocoding or Nominatim, OpenStreetMap, RainViewer, and adsb.lol, adsb.fi or a receiver |
+| Flights | `place`: as for Air & UV, or a postcode and its country, then optionally `;` and a source | Open-Meteo geocoding or Nominatim, OpenStreetMap, RainViewer, adsb.lol for the routes, and adsb.lol, adsb.fi or a receiver |
 | Papers | `cats`: up to four arXiv categories | arXiv query interface |
 | Podcast | `url`: the address of an RSS feed | that feed |
 | Quakes | `feed`: the name of a summary feed, such as `4.5_day` | US Geological Survey earthquake feeds |
@@ -90,7 +90,12 @@ between refreshes at the reported speed, for at most 300 s. A mark's colour
 gives the altitude; the squawk codes 7500, 7600 and 7700 are red. The Mono
 theme has four greys for the altitude, darkest below 5,000 feet, and does
 not mark those codes. The lines at the right describe the aircraft that was
-tapped, or the nearest one.
+tapped, or the nearest one: its airline, the cities that it flies from and
+to, its type and registration, and its position, altitude and speed.
+
+The button at the lower right of the map, an i in a circle, lists the sources
+of the map, the aircraft, the routes, the rain and the place. The list closes
+at the next tap on the map, or after 15 seconds.
 
 The ground is a street map from
 [OpenStreetMap](https://www.openstreetmap.org/copyright), in eight colours
@@ -120,7 +125,7 @@ The public Nominatim service runs on donated servers, and its
 applies to every device that uses it. The widget searches once for a
 postcode. After a reply without a result, or a refusal, it searches again
 when Sync is pressed or the setting changes. After an error of the server or
-the network it waits 1 to 16 minutes. The last line at the right
+the network it waits 1 to 16 minutes. The list of the sources
 credits [OpenStreetMap](https://www.openstreetmap.org/copyright), whose data
 is under the ODbL 1.0. A second `;` in the setting gives the address of
 another Nominatim service: `110037, India;; https://192.0.2.10/search`.
@@ -130,10 +135,12 @@ takes 2 to 12 of them, which the widget requests one after another, the
 middle one first. The server's
 [usage policy](https://operations.osmfoundation.org/policies/tiles/) asks
 for a credit on the map and for tiles that are kept for at least 7 days. The
-widget credits OpenStreetMap at the bottom right of the map. It keeps a
-finished view in memory while its window is open and in `/data/ts`, and
+widget credits OpenStreetMap at the lower right of the map for five seconds
+after a window has its first map, and then in the list of the sources, as the
+[attribution guidelines](https://osmfoundation.org/wiki/Licence/Attribution_Guidelines)
+allow. It keeps a finished view in memory while its window is open and in `/data/ts`, and
 requests it again after 30 days. [flights_map.h](flights/flights_map.h)
-packs a view into 7 to 20 KB; the oldest views are removed from the store
+packs a view into 10 to 32 KB; the oldest views are removed from the store
 when all of them exceed 48 KB. The numbers of the tiles tell the server which
 area is shown. After a refusal the widget requests no tile until Sync is
 pressed, the setting changes or the window opens again. A third `;` in the
@@ -155,6 +162,19 @@ to a range that is not loaded. After a refusal with status 429 it waits
 distance to the corners of the map, with a margin for the aircraft that
 arrive before the next refresh. [flights.h](flights/flights.h) reads the
 reply as it arrives and keeps the 256 nearest aircraft.
+
+The airline is the one whose ICAO code begins the callsign, from a table of
+the 600 airlines with the most routes. The cities come from the
+[standing data](https://github.com/vradarserver/standing-data) of Virtual
+Radar Server, CC0 1.0, which adsb.lol serves as one file for each callsign.
+The widget requests the file of the aircraft that is described, with its
+callsign and no place, and keeps the last 32 routes for an hour. A route with
+more than two airports is shown as the part that fits the aircraft's
+position and track. The line says "Route unknown" for a flight without a file
+and for one whose position is too far from its route. A callsign without an
+airline's code, as private aircraft have, has no route.
+[flights_route.h](flights/flights_route.h) reads the file, and
+[flights_airlines.h](flights/flights_airlines.h) holds the table.
 
 The widget reads RainViewer's list of frames every 5 minutes. It requests an
 image of 256 by 256 pixels for each new frame, every 10 minutes, and when a

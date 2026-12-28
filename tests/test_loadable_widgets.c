@@ -680,6 +680,15 @@ typedef struct {
     int         tile_early;  /**< A tile came before any other request */
     char        tile_url[320];
     char        tile_first[320];
+    int         routes;      /**< Serve the routes of mock_route() */
+    int         route_tries; /**< Requests for a route, served or not */
+    int         route_status; /**< Status code of a route, or zero */
+    int         route_lose;  /**< Route requests to replace */
+    int         route_now;   /**< The open request is for a route */
+    int         route_code;  /**< Status code of the open request */
+    const char *route_body;  /**< Reply served, or NULL for the flight's */
+    int         route_after; /**< Rain and tile requests before the first */
+    char        route_url[320];
 } mock_http_t;
 
 /** @brief Tiles that the mock server has. */
@@ -812,15 +821,74 @@ static const char *mock_tile_png(const char *url, size_t *len)
     return (const char *)kept[turn].png;
 }
 
+/* Files of adsb.lol's standing data, with the members that are not read left
+ * out of the second and third. */
+static const char mock_route_london[] =
+    "{\n    \"callsign\": \"SIA322\",\n    \"number\": \"322\",\n"
+    "    \"airline_code\": \"SIA\",\n    \"airport_codes\": \"WSSS-EGLL\",\n"
+    "    \"_airport_codes_iata\": \"SIN-LHR\",\n    \"_airports\": [\n"
+    "        {\n            \"name\": \"Singapore Changi International Airport\","
+    "\n            \"icao\": \"WSSS\",\n            \"iata\": \"SIN\",\n"
+    "            \"location\": \"Singapore\",\n"
+    "            \"countryiso2\": \"SG\",\n            \"lat\": 1.35019,\n"
+    "            \"lon\": 103.994003,\n            \"alt_feet\": 22.0,\n"
+    "            \"alt_meters\": 6.71\n        },\n        {\n"
+    "            \"name\": \"London Heathrow Airport\",\n"
+    "            \"icao\": \"EGLL\",\n            \"iata\": \"LHR\",\n"
+    "            \"location\": \"London\",\n"
+    "            \"countryiso2\": \"GB\",\n            \"lat\": 51.4706,\n"
+    "            \"lon\": -0.461941,\n            \"alt_feet\": 83.0,\n"
+    "            \"alt_meters\": 25.3\n        }\n    ]\n}";
+static const char mock_route_tokyo[] =
+    "{\"callsign\":\"SIA11\",\"_airports\":["
+    "{\"location\":\"Los Angeles\",\"lat\":33.942501,\"lon\":-118.407997},"
+    "{\"location\":\"Tokyo\",\"lat\":35.764702,\"lon\":140.386002},"
+    "{\"location\":\"Singapore\",\"lat\":1.35019,\"lon\":103.994003}]}";
+static const char mock_route_malaga[] =
+    "{\"callsign\":\"BAW2712\",\"_airports\":["
+    "{\"location\":\"London\",\"lat\":51.148102,\"lon\":-0.190278},"
+    "{\"location\":\"M\\u00e1laga\",\"lat\":36.6749,\"lon\":-4.49911},"
+    "{\"location\":\"London\",\"lat\":51.148102,\"lon\":-0.190278}]}";
+
+static const char mock_route_kuala[] =
+    "{\"callsign\":\"SIA106\",\"_airports\":["
+    "{\"location\":\"Singapore\",\"lat\":1.35019,\"lon\":103.994003},"
+    "{\"location\":\"Kuala Lumpur\",\"lat\":2.74558,\"lon\":101.709999},"
+    "{\"location\":\"Singapore\",\"lat\":1.35019,\"lon\":103.994003}]}";
+
+/** @brief Return the reply for a route's address, and its status code. */
+static const char *mock_route(const char *url, int *status)
+{
+    const char *at = strstr(url, "/routes/");
+
+    *status = 200;
+    if (mhttp.route_body) return mhttp.route_body;
+    if (strcmp(at, "/routes/SI/SIA322.json") == 0) return mock_route_london;
+    if (strcmp(at, "/routes/SI/SIA11.json") == 0) return mock_route_tokyo;
+    if (strcmp(at, "/routes/SI/SIA106.json") == 0) return mock_route_kuala;
+    *status = 404;
+    return "<html>404</html>";
+}
+
 /** @brief Select the recorded response for a widget request. */
 static uint32_t mock_http_begin(const char *url, int stream)
 {
     const char *payload = NULL;
     size_t len = 0u;
-    int rain = 0, tile = 0;
+    int rain = 0, tile = 0, route = 0;
 
     if (!url) return 0u;
-    if (strstr(url, "tile.") && strstr(url, ".png")) {
+    if (strstr(url, "https://vrs-standing-data.adsb.lol/routes/") == url) {
+        mhttp.route_tries++;
+        snprintf(mhttp.route_url, sizeof mhttp.route_url, "%s", url);
+        if (!mhttp.routes) return 0u;
+        if (mhttp.route_tries == 1) {
+            mhttp.route_after = mhttp.rain_seen + mhttp.tile_tries;
+        }
+        payload = mock_route(url, &mhttp.route_code);
+        if (mhttp.route_status) mhttp.route_code = mhttp.route_status;
+        route = 1;
+    } else if (strstr(url, "tile.") && strstr(url, ".png")) {
         mhttp.tile_tries++;
         tile = 1;
     }
@@ -872,9 +940,11 @@ static uint32_t mock_http_begin(const char *url, int stream)
             snprintf(mhttp.tile_first, sizeof mhttp.tile_first, "%s", url);
         }
     }
-    else return 0u;
+    else if (!route) return 0u;
     if (rain) snprintf(mhttp.rain_url, sizeof mhttp.rain_url, "%s", url);
-    else if (!tile) snprintf(mhttp.last_url, sizeof mhttp.last_url, "%s", url);
+    else if (!tile && !route) {
+        snprintf(mhttp.last_url, sizeof mhttp.last_url, "%s", url);
+    }
 
     mhttp.id++;
     mhttp.body = payload;
@@ -884,6 +954,14 @@ static uint32_t mock_http_begin(const char *url, int stream)
     mhttp.active = 1;
     mhttp.rain_now = rain;
     mhttp.tile_now = tile;
+    mhttp.route_now = route;
+    if (route) {
+        if (mhttp.route_lose > 0) {
+            mhttp.route_lose--;
+            mhttp.active = 0;
+        }
+        return mhttp.id;
+    }
     if (tile) {
         if (mhttp.reqs_seen == 0) mhttp.tile_early = 1;
         if (mhttp.tile_lose > 0) {
@@ -948,7 +1026,8 @@ void tiku_app_http_poll(uint32_t id, tiku_app_http_status_t *out)
         return;
     }
     out->req_id = id;
-    out->status_code = mhttp.rain_now ? (mhttp.rain_off ? 503u : 200u)
+    out->status_code = mhttp.route_now ? (uint16_t)mhttp.route_code
+                     : mhttp.rain_now ? (mhttp.rain_off ? 503u : 200u)
                      : mhttp.tile_now && mhttp.tile_status
                          ? (uint16_t)mhttp.tile_status
                      : mhttp.tile_now ? 200u
@@ -2122,16 +2201,181 @@ static void test_flights_postcodes(void)
     }
 }
 
+/** @brief Airlines, addresses, distances and texts of the routes. */
+static void test_flights_route_data(void)
+{
+    static const struct {
+        const char *flight;
+        int         airline;
+        const char *name;
+    } calls[] = {
+        { "SIA322", 1, "Singapore Airlines" }, { "TGW1", 1, "Scoot" },
+        { "BAW12AB", 1, "British Airways" }, { "ZZZ1", 1, "" },
+        { "SIA", 0, "" }, { "SIAX1", 0, "" }, { "SI", 0, "" }, { "", 0, "" },
+        { "sia322", 0, "" }, { "9VSKA", 0, "" }, { "N123AB", 0, "" },
+        { "SIA3/2", 0, "" }, { "SIA3 2", 0, "" }
+    };
+    static const struct {
+        float a, b, c, d, nm;
+    } ways[] = {
+        { 1.35019f, 103.994003f, 51.4706f, -0.461941f, 5876.566f },
+        { 33.942501f, -118.407997f, 35.764702f, 140.386002f, 4726.73f },
+        { 51.148102f, -0.190278f, 36.6749f, -4.49911f, 888.349f },
+        { 10.0f, 20.0f, 10.1f, 20.0f, 6.004f },
+        { 0.0f, 0.0f, 0.0f, 180.0f, 10807.393f },
+        { 89.0f, 0.0f, 89.0f, 180.0f, 120.082f },
+        { -33.0f, 151.0f, 33.0f, -28.0f, 10757.038f },
+        { 7.0f, 8.0f, 7.0f, 8.0f, 0.0f }
+    };
+    static const struct {
+        const char *json, *text;
+    } texts[] = {
+        { "\"Delhi\",", "Delhi" }, { "\"M\\u00e1laga\"", "M\xc3\xa1laga" },
+        { "\"\\u0141\\u00F3d\\u017a\"", "\xc5\x81\xc3\xb3" "d\xc5\xba" },
+        { "\"\\u20ac\"", "\xe2\x82\xac" }, { "\"a\\\"b\\/c\"", "a\"b/c" },
+        { "\"Z\xc3\xbcrich\"", "Z\xc3\xbcrich" }, { "\"\\ud83d\"", "?" },
+        { "\"\\u000a\"", "?" }, { "\"open", "open" }, { "\"cut\\", "cut" },
+        { "\"cut\\u00", "cut?" }, { "\"bad\xc3", "bad" }, { "null", "" },
+        { "", "" }, { "\"12345678901\\u00e1\"", "12345678901" },
+        { "\"12345678901\xc3\xa1\"", "12345678901" },
+        { "\"1234567890123\"", "123456789012" }
+    };
+    char out[80], small[13];
+    const char *line = fl_airlines;
+    int lines = 0;
+
+    for (size_t i = 0u; i < sizeof calls / sizeof calls[0]; i++) {
+        CHECK(fl_is_airline(calls[i].flight) == calls[i].airline);
+        CHECK(fl_airline(calls[i].flight, out, sizeof out) ==
+              (calls[i].name[0] != '\0'));
+        CHECK(strcmp(out, calls[i].name) == 0);
+    }
+    /* Every line of the table is found under its own code. */
+    while (*line != '\0') {
+        const char *end = strchr(line, '\n');
+        char call[8];
+
+        snprintf(call, sizeof call, "%.3s1", line);
+        CHECK(end && end - line > 4 && end - line < 80);
+        CHECK(fl_airline(call, out, sizeof out));
+        CHECK(strlen(out) == (size_t)(end - line) - 3u &&
+              memcmp(out, line + 3, strlen(out)) == 0);
+        line = end + 1;
+        lines++;
+    }
+    CHECK(lines == 600);
+
+    fl_route_url("SIA322", out, sizeof out);
+    CHECK(strcmp(out, "https://vrs-standing-data.adsb.lol/routes/SI/"
+                      "SIA322.json") == 0);
+    for (size_t i = 0u; i < sizeof ways / sizeof ways[0]; i++) {
+        fl_spot_t a = fl_spot(ways[i].a, ways[i].b);
+        fl_spot_t b = fl_spot(ways[i].c, ways[i].d);
+
+        CHECK(near_to(fl_between(a, b), ways[i].nm, 0.5f + ways[i].nm * 3e-4f));
+        CHECK(near_to(fl_between(b, a), ways[i].nm, 0.5f + ways[i].nm * 3e-4f));
+    }
+    for (size_t i = 0u; i < sizeof texts / sizeof texts[0]; i++) {
+        fl_json_text(texts[i].json, small, sizeof small);
+        CHECK(strcmp(small, texts[i].text) == 0);
+    }
+    fl_json_text(NULL, small, sizeof small);
+    CHECK(small[0] == '\0');
+}
+
+/** @brief The leg chosen from a route, and the routes that are kept. */
+static void test_flights_route_legs(void)
+{
+    static const struct {
+        const char *body;
+        float       lat, lon, track;
+        const char *from, *to;
+    } legs[] = {
+        { mock_route_london, 1.5f, 103.8f, 320.0f, "Singapore", "London" },
+        { mock_route_london, 28.5f, 77.0f, -1.0f, "Singapore", "London" },
+        { mock_route_london, 51.4f, -0.3f, 270.0f, "Singapore", "London" },
+        { mock_route_london, -33.9f, 151.2f, 0.0f, "", "" },
+        { mock_route_london, 40.6f, -73.8f, 0.0f, "", "" },
+        { mock_route_tokyo, 1.6f, 104.2f, 200.0f, "Tokyo", "Singapore" },
+        { mock_route_tokyo, 20.0f, 125.0f, 220.0f, "Tokyo", "Singapore" },
+        { mock_route_tokyo, 47.0f, -160.0f, 270.0f, "Los Angeles", "Tokyo" },
+        { mock_route_malaga, 44.0f, -2.5f, 200.0f, "London",
+          "M\xc3\xa1laga" },
+        { mock_route_malaga, 44.0f, -2.5f, 15.0f, "M\xc3\xa1laga",
+          "London" },
+        { mock_route_malaga, 44.0f, -2.5f, -1.0f, "London",
+          "M\xc3\xa1laga" }
+    };
+    static const char *const none[] = {
+        "", "{}", "<html>404</html>", "{\"_airports\":[]}",
+        "{\"_airports\":null}",
+        "{\"_airports\":[{\"location\":\"A\",\"lat\":1,\"lon\":2}]}",
+        "{\"_airports\":[{\"location\":\"\",\"lat\":1,\"lon\":2},"
+        "{\"location\":\"B\",\"lat\":1,\"lon\":3}]}",
+        "{\"_airports\":[{\"lat\":1,\"lon\":2},"
+        "{\"location\":\"B\",\"lat\":1,\"lon\":3}]}",
+        "{\"_airports\":[{\"location\":\"A\",\"lat\":1,\"lon\":2}],"
+        "\"more\":[{\"location\":\"B\",\"lat\":1,\"lon\":3}]}"
+    };
+    static char part[sizeof mock_route_london];
+    static fl_route_t kept[FL_ROUTES];
+    fl_route_t route;
+
+    memset(&route, 0, sizeof route);
+    for (size_t i = 0u; i < sizeof legs / sizeof legs[0]; i++) {
+        CHECK(fl_route_read(legs[i].body, legs[i].lat, legs[i].lon,
+                            legs[i].track, &route) == (legs[i].from[0] != '\0'));
+        CHECK(strcmp(route.from, legs[i].from) == 0);
+        CHECK(strcmp(route.to, legs[i].to) == 0);
+    }
+    for (size_t i = 0u; i < sizeof none / sizeof none[0]; i++) {
+        strcpy(route.from, "old");
+        CHECK(!fl_route_read(none[i], 1.0f, 2.5f, 90.0f, &route));
+        CHECK(route.from[0] == '\0' && route.to[0] == '\0');
+    }
+    /* A reply cut at any length has the whole route or none. */
+    for (size_t n = 0u; n < sizeof mock_route_london; n++) {
+        memcpy(part, mock_route_london, n);
+        part[n] = '\0';
+        if (fl_route_read(part, 1.5f, 103.8f, 320.0f, &route)) {
+            CHECK(n > 700u && strcmp(route.to, "London") == 0);
+        } else {
+            CHECK(route.from[0] == '\0');
+        }
+    }
+
+    /* The oldest makes room, also after the clock's units have wrapped. */
+    CHECK(!fl_route_find(kept, "") && !fl_route_find(kept, "AAA0"));
+    memset(&route, 0, sizeof route);
+    for (unsigned i = 0u; i < FL_ROUTES + 3u; i++) {
+        snprintf(route.flight, sizeof route.flight, "AAA%u", i);
+        route.read = 0xfffffff0u + i;
+        fl_route_keep(kept, &route);
+    }
+    for (unsigned i = 0u; i < FL_ROUTES + 3u; i++) {
+        char call[9];
+
+        snprintf(call, sizeof call, "AAA%u", i);
+        CHECK((fl_route_find(kept, call) != NULL) == (i >= 3u));
+    }
+    strcpy(route.flight, "AAA9");
+    strcpy(route.to, "There");
+    fl_route_keep(kept, &route);
+    CHECK(strcmp(fl_route_find(kept, "AAA9")->to, "There") == 0);
+    CHECK(fl_route_find(kept, "AAA3") && !fl_route_find(kept, ""));
+}
+
 /** @brief Start the widget with a setting. */
 static fl_app_t *open_flights(const char *store, w_host_t *hc,
                                tiku_app_services_t *svcs, int *t)
 {
     void *state = NULL;
 
-    int tiles = mhttp.tiles;
+    int tiles = mhttp.tiles, routes = mhttp.routes;
 
     memset(&mhttp, 0, sizeof mhttp);
     mhttp.tiles = tiles;
+    mhttp.routes = routes;
     write_store("/data/ts/flights", store);
     init_host(hc, svcs);
     CHECK(widget_flights_app.start(&state, svcs) == 0);
@@ -2150,21 +2394,34 @@ static fl_app_t *start_flights(const char *store, w_host_t *hc,
     return w;
 }
 
+/* Layout of the Flights window: the map, the centre and radius of its outer
+ * ring, and the column at its right. AT_X and AT_Y take pixels from the
+ * centre on a map whose outer ring has a radius of 144. */
+enum {
+    MAP_X = 18, MAP_Y = 75, MAP_W = 439, MAP_H = 355, MAP_CX = 237,
+    MAP_CY = 252, MAP_R = 174, MAP_RIGHT = MAP_X + MAP_W,
+    MAP_BOTTOM = MAP_Y + MAP_H, COL_X = 469, COL_W = 185, COL_LINE = 19,
+    ZOOM_Y = 276, ZOOM_IN_X = 628, ZOOM_OUT_X = 495
+};
+#define AT_X(x) (MAP_CX + (x) * MAP_R / 144)
+#define AT_Y(y) (MAP_CY + (y) * MAP_R / 144)
+
 /** @brief Tap the map at a position given in nautical miles. */
 static void tap_map(fl_app_t *w, float east, float north)
 {
     static const float nm[FL_RANGES] = { 1.0f, 2.0f, 5.0f, 10.0f, 25.0f,
                                          50.0f, 100.0f };
-    float scale = 144.0f / nm[w->range];
+    float scale = (float)MAP_R / nm[w->range];
 
-    send_click(&widget_flights_app, w, 207 + (int)(east * scale),
-               221 - (int)(north * scale));
+    send_click(&widget_flights_app, w, MAP_CX + (int)(east * scale),
+               MAP_CY - (int)(north * scale));
 }
 
 /** @brief Tap a zoom button: the one for a closer range is at the right. */
 static void tap_zoom(fl_app_t *w, int closer)
 {
-    send_click(&widget_flights_app, w, closer ? 548 : 435, 200);
+    send_click(&widget_flights_app, w, closer ? ZOOM_IN_X : ZOOM_OUT_X,
+               ZOOM_Y);
 }
 
 /** @brief Tap a zoom button until the range is the one of this index. */
@@ -2193,10 +2450,10 @@ static void test_flights(const char *preview_dir)
     int t, redraws;
 
     w = start_flights("place=10.004,20.004\n", &hc, &svcs, &t);
-    CHECK(hc.surf.w == 592 && hc.surf.h == 384 && hc.place_hint == TIKU_APP_PLACE_NOTE);
+    CHECK(hc.surf.w == 672 && hc.surf.h == 446 && hc.place_hint == TIKU_APP_PLACE_NOTE);
     CHECK(mhttp.reqs_seen == 1 && w->have_air);
     CHECK(strcmp(mhttp.last_url,
-                 "https://api.adsb.lol/v2/point/10.00/20.00/110") == 0);
+                 "https://api.adsb.lol/v2/point/10.00/20.00/108") == 0);
     CHECK(w->table[w->live].count == 4u);
     save_previews(&hc, preview_dir, "flights");
 
@@ -2240,7 +2497,7 @@ static void test_flights(const char *preview_dir)
     tap_range(w, 6u);
     run_ticks(app, w, &t, 60);
     CHECK(w->range == 6u && mhttp.reqs_seen == 3);
-    CHECK(strstr(mhttp.last_url, "/10.00/20.00/193") != NULL);
+    CHECK(strstr(mhttp.last_url, "/10.00/20.00/189") != NULL);
 
     /* A larger range tapped while a request is open is requested next. */
     tap_range(w, 3u);
@@ -2255,7 +2512,7 @@ static void test_flights(const char *preview_dir)
     CHECK(strstr(mhttp.last_url, "/10.00/20.00/43") != NULL);
     tap_range(w, 5u);
     run_ticks(app, w, &t, 60);
-    CHECK(mhttp.reqs_seen == 6 && w->loaded_nm == 110);
+    CHECK(mhttp.reqs_seen == 6 && w->loaded_nm == 108);
 
     /* A reply that is cut short leaves the table as it was. */
     mhttp.aircraft = "{\"ac\":[{\"hex\":\"aa0001\",\"lat\":10,\"lon\":20}";
@@ -2347,7 +2604,7 @@ static tiku_rgb_t pixel(const w_host_t *hc, int x, int y)
 /** @brief Return the colour of a rain strength, 1 to 4, in the legend. */
 static tiku_rgb_t rain_swatch(const w_host_t *hc, int strength)
 {
-    return pixel(hc, 409 + (strength - 1) * 165 / 4 + 20, 295);
+    return pixel(hc, COL_X + (strength - 1) * COL_W / 4 + 20, 382);
 }
 
 /**
@@ -2356,16 +2613,18 @@ static tiku_rgb_t rain_swatch(const w_host_t *hc, int strength)
  */
 static void test_flights_drawing(const char *preview_dir)
 {
-    /* CROWDED is 49 pixels left of the centre and 137 below it, beside the
+    /* CROWDED is 49 pixels left of the centre and 167 below it, beside the
      * label of the outer ring; SECOND is 60 right of it and 82 below;
-     * OUTSIDE is 192 right of it, three past the last column of the map. */
+     * OUTSIDE is 222 right of it, three past the last column of the map. */
     static const char corner[] =
         "{\"ac\":[{\"hex\":\"dd0001\",\"flight\":\"CROWDED\","
-        "\"lat\":9.2072,\"lon\":19.7124},"
+        "\"lat\":9.2002,\"lon\":19.7620},"
         "{\"hex\":\"dd0002\",\"flight\":\"SECOND\","
-        "\"lat\":9.5255,\"lon\":20.3523},"
+        "\"lat\":9.6073,\"lon\":20.2916},"
         "{\"hex\":\"dd0003\",\"flight\":\"OUTSIDE\","
-        "\"lat\":10.0,\"lon\":21.1282}]}";
+        "\"lat\":10.0,\"lon\":21.0796}]}";
+    static const tiku_rect_t crowded = { MAP_CX - 49, MAP_CY + 158, 1, 1 };
+    static const tiku_rect_t second = { MAP_CX + 60, MAP_CY + 73, 1, 1 };
     const tiku_font_t *sf = wsdk_small_font();
     const tiku_app_descriptor_t *app = &widget_flights_app;
     w_host_t hc, blank;
@@ -2374,8 +2633,8 @@ static void test_flights_drawing(const char *preview_dir)
     tiku_rect_t label;
     int t;
 
-    label = (tiku_rect_t){ 204 - tiku_text_width(sf, "50 nm"),
-                           221 + 144 - sf->height,
+    label = (tiku_rect_t){ MAP_CX - 3 - tiku_text_width(sf, "50 nm"),
+                           MAP_CY + MAP_R - sf->height,
                            tiku_text_width(sf, "50 nm"), sf->height };
     none = start_flights("place=10,20\n", &blank, &blank_svcs, &t);
     mhttp.aircraft = "{\"ac\":[]}";
@@ -2388,22 +2647,22 @@ static void test_flights_drawing(const char *preview_dir)
     click_sync(app, w, &hc);
     run_ticks(app, w, &t, 20);
     CHECK(w->table[w->live].count == 3u);
-    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 154, 354, 9, 9 }));
+    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ MAP_CX - 53, MAP_CY + 163, 9, 9 }));
     CHECK(same_pixels(&hc.surf, &blank.surf, label));
 
     /* SECOND is nearer, so the ring is around it until CROWDED is tapped.
      * The top of a ring is nine pixels above its mark. */
-    CHECK(same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 158, 349, 1, 1 }));
-    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 267, 294, 1, 1 }));
-    send_click(app, w, 160, 360);
+    CHECK(same_pixels(&hc.surf, &blank.surf, crowded));
+    CHECK(!same_pixels(&hc.surf, &blank.surf, second));
+    send_click(app, w, MAP_CX - 47, MAP_CY + 169);
     CHECK(strcmp(w->chosen, "dd0001") == 0);
-    CHECK(!same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 158, 349, 1, 1 }));
-    CHECK(same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 267, 294, 1, 1 }));
+    CHECK(!same_pixels(&hc.surf, &blank.surf, crowded));
+    CHECK(same_pixels(&hc.surf, &blank.surf, second));
 
     /* An aircraft outside the map is not drawn and cannot be tapped. */
-    send_click(app, w, 394, 221);
+    send_click(app, w, MAP_CX + 217, MAP_CY);
     CHECK(w->chosen[0] == '\0');
-    CHECK(same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ 360, 200, 37, 40 }));
+    CHECK(same_pixels(&hc.surf, &blank.surf, (tiku_rect_t){ MAP_RIGHT - 37, MAP_CY - 21, 37, 40 }));
 
     /* The four altitude colours differ from each other and from the card by
      * at least 32 levels, and the rain's from each other and from the dry
@@ -2415,12 +2674,12 @@ static void test_flights_drawing(const char *preview_dir)
                                                       : tiku_theme_mono());
         wh_redraw(&blank, 1u);
         for (int i = 0; i < 4; i++) {
-            c[i] = pixel(&blank, 412 + i % 2 * 82,
-                         240 + i / 2 * 15 + sf->height / 2);
+            c[i] = pixel(&blank, COL_X + 3 + i % 2 * (COL_W / 2),
+                         323 + i / 2 * 15 + sf->height / 2);
             r[i] = rain_swatch(&blank, i + 1);
         }
         c[4] = TIKU_C_DOC & 0xffffffu;
-        r[4] = pixel(&blank, 100, 100);
+        r[4] = pixel(&blank, AT_X(-107), AT_Y(-121));
         for (int i = 0; i < 5; i++) {
             for (int k = 0; k < i; k++) {
                 CHECK(colour_gap(c[i], c[k]) >= 32);
@@ -2603,20 +2862,23 @@ static void test_flights_rain(const char *preview_dir)
 
     /* Each square of the image is where its coordinates are on the map. An
      * image pixel is 0.649 miles wide here and a map pixel 0.347. */
-    dry = pixel(&hc, 100, 100);
-    CHECK(pixel(&hc, 293, 163) == rain_swatch(&hc, 4));
-    CHECK(pixel(&hc, 361, 226) == rain_swatch(&hc, 3));
-    CHECK(pixel(&hc, 61, 337) == rain_swatch(&hc, 2));
-    CHECK(pixel(&hc, 28, 300) == rain_swatch(&hc, 1));
-    CHECK(pixel(&hc, 293 - 18, 163) == dry && pixel(&hc, 293 + 18, 163) == dry);
-    CHECK(pixel(&hc, 293, 163 - 18) == dry && pixel(&hc, 293, 163 + 18) == dry);
+    dry = pixel(&hc, AT_X(-107), AT_Y(-121));
+    CHECK(pixel(&hc, AT_X(86), AT_Y(-58)) == rain_swatch(&hc, 4));
+    CHECK(pixel(&hc, AT_X(154), AT_Y(5)) == rain_swatch(&hc, 3));
+    CHECK(pixel(&hc, AT_X(-146), AT_Y(116)) == rain_swatch(&hc, 2));
+    CHECK(pixel(&hc, AT_X(-179), AT_Y(79)) == rain_swatch(&hc, 1));
+    CHECK(pixel(&hc, AT_X(86 - 18), AT_Y(-58)) == dry &&
+          pixel(&hc, AT_X(86 + 18), AT_Y(-58)) == dry);
+    CHECK(pixel(&hc, AT_X(86), AT_Y(-58 - 18)) == dry &&
+          pixel(&hc, AT_X(86), AT_Y(-58 + 18)) == dry);
     /* Echoes below 15 dBZ and colours not of the service are not drawn. */
-    CHECK(pixel(&hc, 192, 112) == dry && pixel(&hc, 332, 103) == dry);
+    CHECK(pixel(&hc, AT_X(-15), AT_Y(-109)) == dry &&
+          pixel(&hc, AT_X(125), AT_Y(-118)) == dry);
     /* The next drawing has the colours of a new theme. */
     tiku_theme_set(tiku_theme_dark());
     wh_redraw(&hc, 1u);
-    CHECK(pixel(&hc, 293, 163) == rain_swatch(&hc, 4));
-    CHECK(pixel(&hc, 100, 100) != dry);
+    CHECK(pixel(&hc, AT_X(86), AT_Y(-58)) == rain_swatch(&hc, 4));
+    CHECK(pixel(&hc, AT_X(-107), AT_Y(-121)) != dry);
     tiku_theme_set(NULL);
     wh_redraw(&hc, 1u);
 
@@ -2625,14 +2887,14 @@ static void test_flights_rain(const char *preview_dir)
     tap_range(w, 4u);
     run_ticks(app, w, &t, 20);
     CHECK(mhttp.rain_seen == 2);
-    CHECK(pixel(&hc, 207 + 172, 221 - 114) == rain_swatch(&hc, 4));
-    CHECK(pixel(&hc, 293, 163) == dry);
+    CHECK(pixel(&hc, AT_X(172), AT_Y(-114)) == rain_swatch(&hc, 4));
+    CHECK(pixel(&hc, AT_X(86), AT_Y(-58)) == dry);
     tap_range(w, 6u);
-    CHECK(pixel(&hc, 207 + 43, 221 - 29) == rain_swatch(&hc, 4));
+    CHECK(pixel(&hc, AT_X(43), AT_Y(-29)) == rain_swatch(&hc, 4));
     run_ticks(app, w, &t, 60);
     CHECK(mhttp.rain_seen == 3 && mhttp.rain_index_seen == 1);
     CHECK(w->rain.zoom == 6 && strstr(mhttp.rain_url, "/256/6/") != NULL);
-    CHECK(pixel(&hc, 293, 163) == rain_swatch(&hc, 4));
+    CHECK(pixel(&hc, AT_X(86), AT_Y(-58)) == rain_swatch(&hc, 4));
     tap_range(w, 5u);
     run_ticks(app, w, &t, 60);
     CHECK(mhttp.rain_seen == 4 && w->rain.zoom == 7);
@@ -2671,7 +2933,7 @@ static void test_flights_rain(const char *preview_dir)
         run_ticks(app, w, &t, 1500);
         CHECK(mhttp.rain_index_seen > seen && w->rain_sched.failed);
         CHECK(w->png == NULL && w->rain.zoom == 7);
-        CHECK(pixel(&hc, 293, 163) == rain_swatch(&hc, 4));
+        CHECK(pixel(&hc, AT_X(86), AT_Y(-58)) == rain_swatch(&hc, 4));
         CHECK(access("/tmp/flights-image.png", F_OK) != 0);
     }
     mhttp.rain_body = NULL;
@@ -2700,7 +2962,7 @@ static void test_flights_rain(const char *preview_dir)
         run_ticks(app, w, &t, 500);
     }
     run_ticks(app, w, &t, 600);
-    CHECK(!fl_rain_drawn(w) && pixel(&hc, 293, 163) == dry);
+    CHECK(!fl_rain_drawn(w) && pixel(&hc, AT_X(86), AT_Y(-58)) == dry);
     CHECK(WNET_UNITS(w->now_us) - w->shown_made < 3420u + 1100u);
     fl_rain_text(w, text, sizeof text);
     CHECK(strcmp(text, "Rain: no data") == 0);
@@ -2720,7 +2982,7 @@ static void test_flights_rain(const char *preview_dir)
     mhttp.rain_len = png_file(plain, FL_RAIN_PX, large, sizeof large);
     write_store("/data/ts/flights", "place=-34,150.5\n");
     run_ticks(app, w, &t, 100);
-    CHECK(fl_rain_drawn(w) && pixel(&hc, 293, 163) == dry);
+    CHECK(fl_rain_drawn(w) && pixel(&hc, AT_X(86), AT_Y(-58)) == dry);
     fl_rain_text(w, text, sizeof text);
     CHECK(strncmp(text, "No rain, ", 9u) == 0);
     mhttp.rain_body = NULL;
@@ -2757,7 +3019,7 @@ static void test_flights_sources(const char *preview_dir)
     w = start_flights("place=Harbour Town; adsb.fi\nrange=100\n", &hc, &svcs,
                       &t);
     CHECK(strcmp(mhttp.last_url, "https://opendata.adsb.fi/api/v3/lat/12.35/"
-                                 "lon/-45.68/dist/173") == 0);
+                                 "lon/-45.68/dist/169") == 0);
     CHECK(w->range == 6u && strcmp(w->name, "Harbour Town, ZZ") == 0);
     CHECK(strcmp(fl_place_credit(w), "Place: Open-Meteo") == 0);
     read_store("/data/ts/flights", store, sizeof store);
@@ -2775,7 +3037,7 @@ static void test_flights_sources(const char *preview_dir)
     run_ticks(app, w, &t, 40);
     CHECK(mhttp.reqs_seen == 4);
     CHECK(strcmp(mhttp.last_url,
-                 "https://api.adsb.lol/v2/point/12.35/-45.68/193") == 0);
+                 "https://api.adsb.lol/v2/point/12.35/-45.68/189") == 0);
 
     /* A source that is none of the three is not requested. */
     write_store("/data/ts/flights", "place=Harbour Town; elsewhere\n");
@@ -2887,11 +3149,11 @@ static void test_flights_locality(const char *preview_dir)
     }
     {
         tiku_event_t ev = { .type = TIKU_EVENT_POINTER_DOWN, .button = 1u,
-                            .x = 548, .y = 200 };
+                            .x = ZOOM_IN_X, .y = ZOOM_Y };
         app->event(w, &ev);
         CHECK(w->pressed == 0);
         ev.type = TIKU_EVENT_POINTER_UP;
-        ev.x = 435;
+        ev.x = ZOOM_OUT_X;
         app->event(w, &ev);
         CHECK(w->range == FL_RANGES - 1 && w->pressed == -1);
     }
@@ -3034,6 +3296,7 @@ static void map_clear(void)
     for (int i = 0; i < FL_RANGES; i++) {
         (void)remove(map_file(map_nm[i], 'a'));
         (void)remove(map_file(map_nm[i], 'b'));
+        (void)remove(map_file(map_nm[i], 'c'));
     }
 }
 
@@ -3047,16 +3310,16 @@ static int map_matches(const uint8_t *map, double lat, double lon, double nm,
 {
     int seen = 0, wrong = 0;
 
-    for (int y = 0; y < 293; y++) {
-        double at = lat + (146 - y) * nm / 144.0 / 60.0;
+    for (int y = 0; y < MAP_H; y++) {
+        double at = lat + (MAP_H / 2 - y) * nm / MAP_R / 60.0;
         double wide = cos(0.5 * (at + lat) / 57.2957795130823);
-        for (int x = 0; x < 379; x++) {
-            double east = lon + (x - 189) * nm / 144.0 / 60.0 / wide, edge;
+        for (int x = 0; x < MAP_W; x++) {
+            double east = lon + (x - MAP_W / 2) * nm / MAP_R / 60.0 / wide, edge;
             unsigned want = cell_at(east, at, zoom, &edge);
 
             if (edge < 0.1) continue;
             seen++;
-            wrong += (map[y * 379 + x] & 15u) != (8u | ((want + turn) & 7u));
+            wrong += (map[y * MAP_W + x] & 15u) != (8u | ((want + turn) & 7u));
         }
     }
     CHECK(wrong == 0);
@@ -3089,10 +3352,10 @@ static void test_flights_map_data(void)
             int n, count = 0;
 
             fl_view_init(&v, (float)lat, (float)lon,
-                         (float)map_nm[k] / 144.0f);
+                         (float)map_nm[k] / MAP_R);
             t = fl_view_tiles(&v);
             size = 256.0 * (double)(1 << v.zoom);
-            per = map_nm[k] / 144.0 / 60.0 / cos(lat / 57.2957795130823) *
+            per = (double)map_nm[k] / MAP_R / 60.0 / cos(lat / 57.2957795130823) *
                   size / 360.0;
             CHECK(per > 0.70 && per < 1.42);
             CHECK(t.columns * t.rows <= 12);
@@ -3162,13 +3425,14 @@ static void test_flights_map_data(void)
         int missed = 0;
 
         fl_view_init(&v, (float)(k % 159) - 79.0f, (float)k * 0.0913f - 180.0f,
-                     (float)map_nm[4 + k % 3] / 144.0f);
+                     (float)map_nm[4 + k % 3] / MAP_R);
         t = fl_view_tiles(&v);
-        for (int row = 0; row < FL_MAP_H; row += 73) {
+        for (int row = 0; row < MAP_H; row += (MAP_H - 1) / 6) {
             float x, y, step;
             fl_view_row(&v, row, &x, &y, &step);
             missed += floor(x / 256.0f) < t.left;
-            missed += floor((x + 378.0f * step) / 256.0f) >= t.left + t.columns;
+            missed += floor((x + (float)(MAP_W - 1) * step) / 256.0f) >=
+                      t.left + t.columns;
             missed += floor(y / 256.0f) < t.top;
             missed += floor(y / 256.0f) >= t.top + t.rows;
         }
@@ -3176,11 +3440,11 @@ static void test_flights_map_data(void)
     }
 
     /* The rain of a pixel stays when its tile arrives and is not packed. */
-    fl_view_init(&v, 1.35f, 103.8f, 5.0f / 144.0f);
+    fl_view_init(&v, 1.35f, 103.8f, 5.0f / MAP_R);
     memset(map, 3 << FL_MAP_RAIN, sizeof map);
     fl_view_take(&v, fl_view_next(&v, 0u), px, map);
-    CHECK(map[146 * 379 + 189] >> FL_MAP_RAIN == 3);
-    CHECK(map[146 * 379 + 189] & FL_MAP_KNOWN);
+    CHECK(map[MAP_H / 2 * MAP_W + MAP_W / 2] >> FL_MAP_RAIN == 3);
+    CHECK(map[MAP_H / 2 * MAP_W + MAP_W / 2] & FL_MAP_KNOWN);
 
     /* There is no map near the poles, and an address has to fit. */
     fl_view_init(&v, 80.5f, 10.0f, 0.1f);
@@ -3253,6 +3517,277 @@ static void run_to_map(fl_app_t *w, int *t, int most)
     CHECK(w->map_ready);
 }
 
+/** @brief Count the pixels of a part of the window that have a colour. */
+static int count_colour(const w_host_t *hc, tiku_rect_t r, tiku_rgb_t c)
+{
+    int n = 0;
+
+    for (int y = r.y; y < r.y + r.h; y++) {
+        for (int x = r.x; x < r.x + r.w; x++) n += pixel(hc, x, y) == c;
+    }
+    return n;
+}
+
+/** @brief Return whether a line of the panel shows a text, and only it. */
+static int panel_line(const w_host_t *hc, int line, const char *text,
+                      tiku_rgb_t ink)
+{
+    static tiku_rgb_t px[COL_LINE * COL_W];
+    const tiku_font_t *sf = wsdk_small_font();
+    tiku_surface_t s = hc->surf;
+    char fitted[72];
+
+    s.px = px;
+    s.w = s.stride = COL_W;
+    s.h = COL_LINE;
+    s.clip = (tiku_rect_t){ 0, 0, COL_W, COL_LINE };
+    tiku_fill(&s, (tiku_rect_t){ 0, 0, COL_W, COL_LINE },
+              pixel(hc, COL_X + COL_W - 1, MAP_Y + line * COL_LINE));
+    wsdk_fit_text(sf, text, COL_W, fitted, sizeof fitted);
+    wsdk_text(&s, sf, 0, (COL_LINE - sf->height) / 2, fitted, ink);
+    for (int y = 0; y < COL_LINE; y++) {
+        for (int x = 0; x < COL_W; x++) {
+            if ((px[y * COL_W + x] & 0xffffffu) !=
+                pixel(hc, COL_X + x, MAP_Y + line * COL_LINE + y)) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+/** @brief Requests for the routes, and the panel's lines for them. */
+static void test_flights_routes(const char *preview_dir)
+{
+    static const char list[] =
+        "{\"ac\":["
+        "{\"hex\":\"ee0001\",\"flight\":\"SIA322  \",\"t\":\"B77W\","
+        "\"r\":\"9V-SWA\",\"alt_baro\":9500,\"gs\":0,\"track\":320,"
+        "\"baro_rate\":1800,\"squawk\":\"2041\",\"lat\":1.45,\"lon\":103.80},"
+        "{\"hex\":\"ee0002\",\"flight\":\"SIA11   \",\"t\":\"B77W\","
+        "\"gs\":0,\"track\":200,\"lat\":1.65,\"lon\":104.20},"
+        "{\"hex\":\"ee0003\",\"flight\":\"ZZZ99   \",\"t\":\"A320\","
+        "\"lat\":0.90,\"lon\":103.40},"
+        "{\"hex\":\"ee0004\",\"flight\":\"N123AB  \",\"t\":\"C172\","
+        "\"lat\":0.90,\"lon\":104.30},"
+        "{\"hex\":\"ee0005\",\"flight\":\"SIA106  \",\"t\":\"B38M\","
+        "\"gs\":0,\"track\":125,\"lat\":1.75,\"lon\":103.40}]}";
+    const tiku_app_descriptor_t *app = &widget_flights_app;
+    const fl_route_t *route;
+    tiku_rgb_t quiet = tiku_dim(TIKU_C_TEXT, TIKU_C_DOC);
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    fl_app_t *w;
+    int t, seen;
+
+    /* The nearest aircraft's route follows the list, before the map. */
+    map_clear();
+    mhttp.tiles = MOCK_TILE_CELLS;
+    mhttp.routes = 1;
+    w = open_flights("place=1.3521,103.8198\n", &hc, &svcs, &t);
+    mhttp.aircraft = list;
+    while (!mhttp.route_tries && t < 2000) run_ticks(app, w, &t, 1);
+    CHECK(mhttp.route_tries == 1 && w->ask == FL_ASK_ROUTE);
+    CHECK(mhttp.reqs_seen == 1 && mhttp.route_after == 0);
+    CHECK(strcmp(mhttp.route_url, "https://vrs-standing-data.adsb.lol/routes/"
+                                  "SI/SIA322.json") == 0);
+    wh_redraw(&hc, 1u);
+    CHECK(panel_line(&hc, 1, "Singapore Airlines", TIKU_C_TEXT));
+    CHECK(panel_line(&hc, 2, "Route: loading", quiet));
+    run_ticks(app, w, &t, 10);
+    CHECK(panel_line(&hc, 1, "Singapore Airlines", TIKU_C_TEXT));
+    CHECK(panel_line(&hc, 2, "From Singapore", TIKU_C_TEXT));
+    CHECK(panel_line(&hc, 3, "To London", TIKU_C_TEXT));
+    CHECK(panel_line(&hc, 4, "B77W  9V-SWA", quiet));
+    CHECK(panel_line(&hc, 6, "9,500 ft, climbing", TIKU_C_TEXT));
+    CHECK(panel_line(&hc, 7, "0 kt", TIKU_C_TEXT));
+    CHECK(panel_line(&hc, 8, "Squawk 2041", quiet));
+    run_to_map(w, &t, 600);
+    run_ticks(app, w, &t, 200);
+    CHECK(mhttp.rain_seen == 2);
+    save_previews(&hc, preview_dir, "flights_route");
+
+    /* It is asked for once, not again with each list of aircraft. */
+    run_ticks(app, w, &t, 2500);
+    CHECK(mhttp.route_tries == 1 && mhttp.reqs_seen >= 3);
+
+    /* A tapped aircraft's route is requested at once. */
+    tap_map(w, 22.8f, 17.9f);
+    CHECK(strcmp(w->chosen, "ee0002") == 0);
+    run_ticks(app, w, &t, 12);
+    CHECK(mhttp.route_tries == 2 && strstr(mhttp.route_url, "/SI/SIA11.json"));
+    CHECK(panel_line(&hc, 2, "From Tokyo", TIKU_C_TEXT));
+    CHECK(panel_line(&hc, 3, "To Singapore", TIKU_C_TEXT));
+
+    /* So is the next one's, which flies there and back: its track tells
+     * which way it goes. */
+    tap_map(w, -25.2f, 23.9f);
+    CHECK(strcmp(w->chosen, "ee0005") == 0);
+    run_ticks(app, w, &t, 12);
+    CHECK(mhttp.route_tries == 3 && strstr(mhttp.route_url, "SIA106"));
+    CHECK(panel_line(&hc, 2, "From Kuala Lumpur", TIKU_C_TEXT));
+    CHECK(panel_line(&hc, 3, "To Singapore", TIKU_C_TEXT));
+
+    /* While the sources are listed, a tap closes the list and no more. */
+    send_click(app, w, MAP_RIGHT - 11, MAP_BOTTOM - 11);
+    CHECK(w->credit == FL_CREDIT_ALL);
+    tap_map(w, 22.8f, 17.9f);
+    CHECK(w->credit == FL_CREDIT_NONE && strcmp(w->chosen, "ee0005") == 0);
+
+    /* The service does not know a flight, nor the widget its airline. */
+    tap_map(w, -25.2f, -27.1f);
+    CHECK(strcmp(w->chosen, "ee0003") == 0);
+    run_ticks(app, w, &t, 12);
+    CHECK(mhttp.route_tries == 4 && !w->route_sched.failed);
+    CHECK(panel_line(&hc, 1, "Route unknown", quiet));
+    CHECK(panel_line(&hc, 2, "A320", quiet));
+    run_ticks(app, w, &t, 600);
+    CHECK(mhttp.route_tries == 4);
+
+    /* An aircraft without an airline's callsign has no route. */
+    tap_map(w, 28.8f, -27.1f);
+    CHECK(strcmp(w->chosen, "ee0004") == 0);
+    run_ticks(app, w, &t, 300);
+    CHECK(mhttp.route_tries == 4 && panel_line(&hc, 1, "C172", quiet));
+
+    /* A route is requested again after an hour's 3600 units. */
+    tap_map(w, -1.2f, 5.9f);
+    CHECK(strcmp(w->chosen, "ee0001") == 0);
+    route = fl_route_find(w->routes, "SIA322");
+    CHECK(route != NULL);
+    seen = (int)(((int64_t)(route->read + 3600u) << 20) / 200000LL) - t;
+    run_ticks(app, w, &t, seen - 10);
+    CHECK(mhttp.route_tries == 4);
+    run_ticks(app, w, &t, 60);
+    CHECK(mhttp.route_tries == 5 && strstr(mhttp.route_url, "SIA322"));
+    app->stop(w);
+    free(hc.px);
+
+    /* A refusal and a reply that is not a route are errors, asked for again
+     * after 60 units and then 120. A tap does not hasten that; Sync does. */
+    for (int turn = 0; turn < 2; turn++) {
+        w = open_flights("place=1.3521,103.8198\n", &hc, &svcs, &t);
+        mhttp.aircraft = list;
+        if (turn == 0) mhttp.route_status = 503;
+        else mhttp.route_body = "<html>busy</html>";
+        while (!mhttp.route_tries && t < 2000) run_ticks(app, w, &t, 1);
+        run_ticks(app, w, &t, 10);
+        CHECK(mhttp.route_tries == 1 && w->route_sched.failed);
+        CHECK(panel_line(&hc, 2, "Route: no data", quiet));
+        tap_map(w, 22.8f, 17.9f);
+        run_ticks(app, w, &t, 280);
+        CHECK(mhttp.route_tries == 1);
+        run_ticks(app, w, &t, 60);
+        CHECK(mhttp.route_tries == 2);
+        run_ticks(app, w, &t, 500);
+        CHECK(mhttp.route_tries == 2);
+        mhttp.route_status = 0;
+        mhttp.route_body = NULL;
+        click_sync(app, w, &hc);
+        run_ticks(app, w, &t, 40);
+        CHECK(mhttp.route_tries == 3 && !w->route_sched.failed);
+        CHECK(panel_line(&hc, 2, "From Tokyo", TIKU_C_TEXT));
+        app->stop(w);
+        free(hc.px);
+    }
+
+    /* A replaced request is no error and is made again. */
+    w = open_flights("place=1.3521,103.8198\n", &hc, &svcs, &t);
+    mhttp.aircraft = list;
+    mhttp.route_lose = 1;
+    while (!mhttp.route_tries && t < 2000) run_ticks(app, w, &t, 1);
+    run_ticks(app, w, &t, 10);
+    CHECK(mhttp.route_tries == 1 && !w->route_sched.failed);
+    CHECK(!fl_route_find(w->routes, "SIA322"));
+    run_ticks(app, w, &t, 200);
+    CHECK(mhttp.route_tries == 2 && fl_route_find(w->routes, "SIA322"));
+    app->stop(w);
+    free(hc.px);
+    mhttp.tiles = 0;
+    mhttp.routes = 0;
+    map_clear();
+}
+
+/** @brief The map's credit, its button and the list of the sources. */
+static void test_flights_credits(const char *preview_dir)
+{
+    static const tiku_rect_t text = { MAP_CX, MAP_BOTTOM - 18,
+                                      MAP_RIGHT - 25 - MAP_CX, 17 };
+    static const tiku_rect_t button = { MAP_RIGHT - 19, MAP_BOTTOM - 19,
+                                        16, 16 };
+    static const tiku_rect_t body = { MAP_RIGHT - 167, MAP_BOTTOM - 78,
+                                      140, 40 };
+    const tiku_app_descriptor_t *app = &widget_flights_app;
+    w_host_t hc, other;
+    tiku_app_services_t svcs, other_svcs;
+    fl_app_t *w, *none;
+    int t, t2, shown;
+
+    /* The credit shows for 5 s from the first tile, and then the button. */
+    map_clear();
+    mhttp.tiles = MOCK_TILE_CELLS;
+    w = open_flights("place=1.3521,103.8198\n", &hc, &svcs, &t);
+    mhttp.aircraft = "{\"ac\":[]}";
+    while (!fl_map_drawn(w) && t < 600) run_ticks(app, w, &t, 1);
+    CHECK(w->credit == FL_CREDIT_LINE);
+    for (shown = 0; w->credit == FL_CREDIT_LINE && shown < 100; shown++) {
+        run_ticks(app, w, &t, 1);
+    }
+    CHECK(shown == 25);
+    run_to_map(w, &t, 600);
+    run_ticks(app, w, &t, 200);
+    CHECK(w->credit == FL_CREDIT_NONE);
+
+    none = open_flights("place=1.3521,103.8198\n", &other, &other_svcs, &t2);
+    mhttp.aircraft = "{\"ac\":[]}";
+    run_to_map(none, &t2, 600);
+    run_ticks(app, none, &t2, 200);
+    none->credit = FL_CREDIT_LINE;
+    none->credit_end = INT64_MAX;
+    wh_redraw(&other, 1u);
+    wh_redraw(&hc, 1u);
+    CHECK(!same_pixels(&hc.surf, &other.surf, text));
+    CHECK(!same_pixels(&hc.surf, &other.surf, button));
+    CHECK(count_colour(&hc, button,
+                       tiku_dim(TIKU_C_TEXT, TIKU_C_DOC) & 0xffffffu) == 16);
+    none->credit = FL_CREDIT_NONE;
+    wh_redraw(&other, 1u);
+    CHECK(same_pixels(&hc.surf, &other.surf, text));
+
+    /* The button opens the list, a tap on the map closes it again without
+     * choosing an aircraft, and it closes by itself after 15 s. */
+    send_click(app, w, MAP_RIGHT - 11, MAP_BOTTOM - 11);
+    CHECK(w->credit == FL_CREDIT_ALL);
+    CHECK(!same_pixels(&hc.surf, &other.surf, body));
+    save_previews(&hc, preview_dir, "flights_credits");
+    send_click(app, w, MAP_CX, MAP_CY);
+    CHECK(w->credit == FL_CREDIT_NONE);
+    CHECK(same_pixels(&hc.surf, &other.surf, body));
+    send_click(app, w, MAP_RIGHT - 42, MAP_BOTTOM - 11);
+    CHECK(w->credit == FL_CREDIT_NONE);
+    send_click(app, w, MAP_RIGHT - 32, MAP_BOTTOM - 32);
+    CHECK(w->credit == FL_CREDIT_ALL);
+    run_ticks(app, w, &t, 1);
+    for (shown = 1; w->credit == FL_CREDIT_ALL && shown < 200; shown++) {
+        run_ticks(app, w, &t, 1);
+    }
+    CHECK(shown >= 74 && shown <= 76);
+    app->stop(w);
+    app->stop(none);
+    free(hc.px);
+    free(other.px);
+
+    /* Without a map there is no credit for one, and the button stays. */
+    w = start_flights("place=1.3521,103.8198;;;off\n", &hc, &svcs, &t);
+    CHECK(!w->credited && w->credit == FL_CREDIT_NONE);
+    send_click(app, w, MAP_RIGHT - 11, MAP_BOTTOM - 11);
+    CHECK(w->credit == FL_CREDIT_ALL);
+    app->stop(w);
+    free(hc.px);
+    mhttp.tiles = 0;
+    map_clear();
+}
+
 /** @brief Close the widget and open it again with the same settings. */
 static fl_app_t *reopen_flights(fl_app_t *w, w_host_t *hc,
                                 tiku_app_services_t *svcs, int *t)
@@ -3265,22 +3800,13 @@ static fl_app_t *reopen_flights(fl_app_t *w, w_host_t *hc,
     return start_flights(store, hc, svcs, t);
 }
 
-/** @brief Count the pixels of a part of the window that have a colour. */
-static int count_colour(const w_host_t *hc, tiku_rect_t r, tiku_rgb_t c)
-{
-    int n = 0;
-
-    for (int y = r.y; y < r.y + r.h; y++) {
-        for (int x = r.x; x < r.x + r.w; x++) n += pixel(hc, x, y) == c;
-    }
-    return n;
-}
-
 /** @brief The map under the aircraft: requests, storage and failures. */
 static void test_flights_map(const char *preview_dir)
 {
-    static const tiku_rect_t corner = { 207, 350, 189, 17 };
-    static const tiku_rect_t outer = { 160, 350, 45, 17 };   /* "10 nm" */
+    static const tiku_rect_t corner = { MAP_CX, MAP_BOTTOM - 18,
+                                        MAP_RIGHT - 25 - MAP_CX, 17 };
+    static const tiku_rect_t outer = { MAP_CX - 47, MAP_CY + MAP_R - 15,
+                                       45, 17 };   /* "10 nm" */
     static uint8_t first[FL_MAP_W * FL_MAP_H];
     const tiku_app_descriptor_t *app = &widget_flights_app;
     w_host_t hc;
@@ -3296,7 +3822,7 @@ static void test_flights_map(const char *preview_dir)
     w = start_flights("place=1.3521,103.8198\nrange=10\n", &hc, &svcs, &t);
     CHECK(!mhttp.tile_early && mhttp.reqs_seen >= 1);
     CHECK(strcmp(mhttp.tile_first,
-                 "https://tile.openstreetmap.org/10/807/508.png") == 0);
+                 "https://tile.openstreetmap.org/11/1614/1016.png") == 0);
     run_to_map(w, &t, 600);
     tiles = mhttp.tile_tries;
     CHECK(tiles >= 2 && tiles <= 12 && w->png == NULL);
@@ -3308,7 +3834,9 @@ static void test_flights_map(const char *preview_dir)
     memcpy(first, w->map, sizeof first);
 
     /* The colours of the map differ from each other in every theme, and the
-     * credit is on it. */
+     * credit is on it while it shows. */
+    CHECK(w->credited && w->credit == FL_CREDIT_NONE);
+    w->credit = FL_CREDIT_LINE;
     for (int theme = 0; theme < 3; theme++) {
         tiku_rgb_t c[8] = { 0 };
         int found = 0;
@@ -3318,8 +3846,8 @@ static void test_flights_map(const char *preview_dir)
         wh_redraw(&hc, 1u);
         for (int y = 20; y < 100; y++) {
             for (int x = 20; x < 170; x++) {
-                uint8_t at = w->map[y * 379 + x];
-                tiku_rgb_t is = pixel(&hc, 18 + x, 75 + y);
+                uint8_t at = w->map[y * MAP_W + x];
+                tiku_rgb_t is = pixel(&hc, MAP_X + x, MAP_Y + y);
 
                 if (at >> FL_MAP_RAIN) continue;
                 if (!(found >> (at & 7) & 1)) c[at & 7] = is;
@@ -3327,6 +3855,17 @@ static void test_flights_map(const char *preview_dir)
             }
         }
         CHECK(found == 255);
+        /* Each pixel has its colour, in a corner that the ring leaves out. */
+        seen = 0;
+        for (int y = 1; y < 60; y++) {
+            for (int x = 1; x < 60; x++) {
+                uint8_t at = w->map[y * MAP_W + x];
+
+                seen += pixel(&hc, MAP_X + x, MAP_Y + y) != c[at & 7] &&
+                        at >> FL_MAP_RAIN == 0;
+            }
+        }
+        CHECK(seen == 0);
         for (int i = 0; i < 8; i++) {
             for (int k = 0; k < i; k++) {
                 CHECK(theme == 2 ? i - k < 3 || colour_gap(c[i], c[k]) >= 6
@@ -3338,6 +3877,8 @@ static void test_flights_map(const char *preview_dir)
               20);
     }
     tiku_theme_set(NULL);
+    wh_redraw(&hc, 1u);
+    w->credit = FL_CREDIT_NONE;
     wh_redraw(&hc, 1u);
     label = count_colour(&hc, outer,
                          tiku_dim(TIKU_C_TEXT, TIKU_C_DOC) & 0xffffffu);
@@ -3420,18 +3961,16 @@ static void test_flights_map(const char *preview_dir)
     }
 
     /* The view of one place is not used for another, to the east either. */
-    write_store("/data/ts/flights", "place=1.3521,103.8218\nrange=10\n");
-    seen = mhttp.tile_tries;
-    run_ticks(app, w, &t, 2);
-    CHECK(!fl_map_drawn(w));
-    run_to_map(w, &t, 900);
-    CHECK(mhttp.tile_tries > seen);
-    write_store("/data/ts/flights", "place=1.3541,103.8198\nrange=10\n");
-    seen = mhttp.tile_tries;
-    run_ticks(app, w, &t, 2);
-    CHECK(!fl_map_drawn(w));
-    run_to_map(w, &t, 900);
-    CHECK(mhttp.tile_tries > seen);
+    for (int i = 0; i < 3; i++) {
+        write_store("/data/ts/flights",
+                    i == 1 ? "place=1.3541,103.8218\nrange=10\n"
+                           : "place=1.3541,103.8198\nrange=10\n");
+        seen = mhttp.tile_tries;
+        run_ticks(app, w, &t, 2);
+        CHECK(!fl_map_drawn(w));
+        run_to_map(w, &t, 900);
+        CHECK(mhttp.tile_tries > seen);
+    }
     CHECK(map_matches(w->map, 1.3541, 103.8198, 10.0, w->view.zoom, 3u) >
           30000);
 
@@ -3442,7 +3981,7 @@ static void test_flights_map(const char *preview_dir)
     run_ticks(app, w, &t, 2);
     CHECK(!fl_map_drawn(w));
     run_to_map(w, &t, 900);
-    CHECK(strncmp(mhttp.tile_url, "http://tile.example/tiles/10/", 29u) == 0);
+    CHECK(strncmp(mhttp.tile_url, "http://tile.example/tiles/11/", 29u) == 0);
     CHECK(map_matches(w->map, 1.3541, 103.8198, 10.0, w->view.zoom, 0u) >
           30000);
     write_store("/data/ts/flights", "place=1.3541,103.8198;;;off\nrange=10\n");
@@ -3575,19 +4114,19 @@ static void test_flights_map(const char *preview_dir)
     run_ticks(app, w, &t, 200);
     CHECK(fl_rain_drawn(w) && fl_map_drawn(w));
     wh_redraw(&hc, 1u);
-    CHECK(pixel(&hc, 210, 221) == (TIKU_C_TEXT & 0xffffffu));
-    CHECK(count_colour(&hc, (tiku_rect_t){ 216, 178, 44, 16 },
+    CHECK(pixel(&hc, MAP_CX + 3, MAP_CY) == (TIKU_C_TEXT & 0xffffffu));
+    CHECK(count_colour(&hc, (tiku_rect_t){ MAP_CX + 9, MAP_CY - 50, 44, 16 },
                        TIKU_C_TEXT & 0xffffffu) > 10);
     {
         tiku_rgb_t kinds[64];
         int count = 0;
 
-        for (int y = 290; y < 350; y++) {
-            for (int x = 24; x < 84; x++) {
+        for (int y = AT_Y(69); y < AT_Y(129); y++) {
+            for (int x = AT_X(-180); x < AT_X(-123); x++) {
                 tiku_rgb_t c = pixel(&hc, x, y);
                 int i = 0;
 
-                if (w->map[(y - 75) * 379 + x - 18] >> FL_MAP_RAIN != 1) {
+                if (w->map[(y - MAP_Y) * MAP_W + x - MAP_X] >> FL_MAP_RAIN != 1) {
                     continue;
                 }
                 while (i < count && kinds[i] != c) i++;
@@ -3606,7 +4145,7 @@ static void test_flights_map(const char *preview_dir)
     tap_zoom(w, 0);
     hc.paint = paint;
     wh_redraw(&hc, 1u);
-    CHECK(w->map[(337 - 75) * 379 + 28 - 18] >> FL_MAP_RAIN != 0);
+    CHECK(w->map[(AT_Y(116) - MAP_Y) * MAP_W + AT_X(-179) - MAP_X] >> FL_MAP_RAIN != 0);
     app->stop(w);
     free(hc.px);
 
@@ -3619,7 +4158,7 @@ static void test_flights_map(const char *preview_dir)
     CHECK(!mhttp.active);
     free(hc.px);
 
-    /* Views that pack badly take two files. The oldest are removed so that
+    /* Views that pack badly take three files. The oldest are removed so that
      * all of them stay within 48 KB, and the last one is always kept. */
     map_clear();
     mhttp.tiles = MOCK_TILE_NOISE;
@@ -3631,13 +4170,19 @@ static void test_flights_map(const char *preview_dir)
         run_to_map(w, &t, 1200);
         for (int i = 0; i < FL_RANGES; i++) {
             long a = map_size(map_nm[i], 'a'), b = map_size(map_nm[i], 'b');
-            CHECK(a <= 16384 && b <= 16384 && (a > 0 || b == 0));
-            total += a + b;
+            long c = map_size(map_nm[i], 'c');
+            CHECK(a <= 16384 && b <= 16384 && c <= 16384);
+            CHECK((a > 0 || b == 0) && (b > 0 || c == 0));
+            total += a + b + c;
         }
-        own = map_size(map_nm[k], 'a') + map_size(map_nm[k], 'b');
-        CHECK(own > 14000 && (k < 2u || map_size(map_nm[k], 'b') > 0));
+        own = map_size(map_nm[k], 'a') + map_size(map_nm[k], 'b') +
+              map_size(map_nm[k], 'c');
+        CHECK(own > 20000 && map_size(map_nm[k], 'b') > 0);
+        CHECK((own > 32000) == (map_size(map_nm[k], 'c') > 0));
         CHECK(total <= 49152 + FL_RANGES * 32);
         CHECK(k < 3u || map_size(1, 'a') == 0);
+        /* Two of these views fit, so the one before stays. */
+        CHECK((k != 3u && k != 4u) || map_size(map_nm[k - 1u], 'a') > 0);
     }
     seen = mhttp.tile_tries;
     for (unsigned k = 0u; k < FL_RANGES; k++) tap_range(w, k);
@@ -3659,6 +4204,40 @@ static void test_flights_map(const char *preview_dir)
     w = reopen_flights(w, &hc, &svcs, &t);
     run_to_map(w, &t, 1200);
     CHECK(mhttp.tile_tries > 0 && map_size(100, 'b') > 0);
+    app->stop(w);
+    free(hc.px);
+
+    /* So is one without its third, which is read back when it is there. A
+     * file of the widget's earlier format and size is removed. */
+    map_clear();
+    w = start_flights("place=28.5,77.1\nrange=1\n", &hc, &svcs, &t);
+    run_to_map(w, &t, 1200);
+    CHECK(map_size(1, 'c') > 0);
+    memcpy(first, w->map, sizeof first);
+    w = reopen_flights(w, &hc, &svcs, &t);
+    CHECK(mhttp.tile_tries == 0 && fl_map_drawn(w));
+    seen = 0;
+    for (size_t i = 0u; i < sizeof first; i++) {
+        seen += (first[i] & 15u) != (w->map[i] & 15u);
+    }
+    CHECK(seen == 0);
+    CHECK(remove(map_file(1, 'c')) == 0);
+    {
+        uint8_t head[28];
+        FILE *f = fopen(map_file(1, 'a'), "r+b");
+
+        CHECK(f && fread(head, 1u, sizeof head, f) == sizeof head &&
+              memcmp(head, "FLM2", 4u) == 0);
+        if (f) (void)fclose(f);
+        memcpy(head, "FLM1", 4u);
+        f = fopen(map_file(25, 'a'), "wb");
+        CHECK(f && fwrite(head, 1u, sizeof head, f) == sizeof head);
+        if (f) (void)fclose(f);
+    }
+    w = reopen_flights(w, &hc, &svcs, &t);
+    run_to_map(w, &t, 1200);
+    CHECK(mhttp.tile_tries > 0 && map_size(1, 'c') > 0);
+    CHECK(access(map_file(25, 'a'), F_OK) != 0);
     app->stop(w);
     free(hc.px);
 
@@ -3836,6 +4415,8 @@ int main(int argc, char **argv)
     test_flights_reader();
     test_flights_geometry();
     test_flights_postcodes();
+    test_flights_route_data();
+    test_flights_route_legs();
     test_flights(preview_dir);
     test_flights_drawing(preview_dir);
     test_flights_rain_data();
@@ -3844,6 +4425,8 @@ int main(int argc, char **argv)
     test_flights_sources(preview_dir);
     test_flights_locality(preview_dir);
     test_flights_map(preview_dir);
+    test_flights_routes(preview_dir);
+    test_flights_credits(preview_dir);
     test_settings_followed();
 
     printf("loadable_widgets (20 packages): %d checks, %d failed\n", checks, fails);

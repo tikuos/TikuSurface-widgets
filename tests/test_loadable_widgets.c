@@ -1089,7 +1089,20 @@ static void wh_redraw(void *ctx, uint32_t id)
     if (hc->px && hc->paint) hc->paint(hc->paint_ctx, id, &hc->surf);
 }
 
-/** @brief Make the next hosts take frames, as the board's desktop does. */
+/** @brief Draw a part of the window: the callback's clip stays inside it. */
+static void wh_redraw_part(void *ctx, uint32_t id, tiku_rect_t part)
+{
+    w_host_t *hc = ctx;
+    tiku_surface_t view = hc->surf;
+
+    hc->redraws++;
+    view.damage = part;
+    view.damage_active = 1;
+    tiku_clip_reset(&view);
+    if (hc->px && hc->paint) hc->paint(hc->paint_ctx, id, &view);
+}
+
+/** @brief Make the next hosts take frames, as one in another process does. */
 static int wh_framed;
 
 /** @brief Create the test window of a widget that owns its frame. */
@@ -1179,6 +1192,7 @@ static void init_host(w_host_t *hc, tiku_app_services_t *svcs)
     } else {
         svcs->open_drawn = wh_open_drawn;
         svcs->redraw = wh_redraw;
+        svcs->redraw_part = wh_redraw_part;
     }
     svcs->place = wh_place;
     svcs->sizeable = wh_sizeable;
@@ -4328,14 +4342,14 @@ static void test_flights_map(const char *preview_dir)
 
 /**
  * @brief Send one pointer event and check that it redraws the rectangle
- *        @p r of the widget's frame as a full repaint does, and no pixel
- *        outside it.
+ *        @p r of the widget's pixels, its own or the host's, as a full
+ *        repaint does, and no pixel outside it.
  */
 static void check_part(fl_app_t *w, w_host_t *hc, tiku_event_type_t type,
                        int x, int y, tiku_rect_t r)
 {
     static tiku_rgb_t part[FL_W_TEST * FL_H_TEST];
-    tiku_surface_t *frame = w->core.win.frame;
+    tiku_surface_t *frame = wh_framed ? w->core.win.frame : &hc->surf;
     tiku_event_t ev = { .type = type, .button = 1u, .x = x, .y = y };
     int outside = 0, inside = 0, before = hc->redraws;
 
@@ -4358,6 +4372,25 @@ static void check_part(fl_app_t *w, w_host_t *hc, tiku_event_type_t type,
     }
     CHECK(inside == 0 && outside == 0);
     CHECK(frame->clip.w == FL_W_TEST && frame->clip.h == FL_H_TEST);
+}
+
+/** @brief Press and leave each zoom button and the sync button. */
+static void check_buttons(fl_app_t *w, w_host_t *hc, tiku_rect_t in,
+                          tiku_rect_t out)
+{
+    tiku_rect_t sync = wnet_frame((tiku_rect_t){ 0, 0, hc->surf.w,
+                                                 hc->surf.h }).sync_btn;
+
+    check_part(w, hc, TIKU_EVENT_POINTER_DOWN, ZOOM_IN_X, ZOOM_Y, in);
+    CHECK(w->pressed == 0);
+    check_part(w, hc, TIKU_EVENT_POINTER_UP, ZOOM_IN_X, ZOOM_Y - 60, in);
+    CHECK(w->pressed == -1 && w->range == 3u);
+    check_part(w, hc, TIKU_EVENT_POINTER_DOWN, ZOOM_OUT_X, ZOOM_Y, out);
+    check_part(w, hc, TIKU_EVENT_DEACTIVATED, 0, 0, out);
+    CHECK(w->pressed == -1);
+    check_part(w, hc, TIKU_EVENT_POINTER_DOWN, sync.x + 9, sync.y + 9, sync);
+    check_part(w, hc, TIKU_EVENT_POINTER_UP, 2, 2, sync);
+    CHECK(!w->core.sync_pressed);
 }
 
 /**
@@ -4418,7 +4451,6 @@ static void test_flights_zoom(void)
     tiku_app_services_t svcs;
     char store[512], text[512];
     fl_app_t *w;
-    tiku_rect_t sync;
     int t, known, total, drawn, tries;
 
     /* What is known stays, and the rest comes without rain from the pixel
@@ -4449,31 +4481,35 @@ static void test_flights_zoom(void)
         CHECK(known == 0 && total == none && none > 0);
     }
 
-    /* A press and its end redraw one button, in each theme. */
-    map_clear();
-    mhttp.tiles = MOCK_TILE_CELLS;
-    wh_framed = 1;
-    w = start_flights("place=28.5,77.1\nrange=10\n", &hc, &svcs, &t);
-    run_to_map(w, &t, 900);
-    run_ticks(app, w, &t, 200);
-    CHECK(fl_rain_drawn(w) && w->table[w->live].count > 0u);
-    sync = wnet_frame((tiku_rect_t){ 0, 0, hc.surf.w, hc.surf.h }).sync_btn;
-    for (int theme = 0; theme < 3; theme++) {
-        tiku_theme_set(theme == 0 ? NULL : theme == 1 ? tiku_theme_dark()
-                                                      : tiku_theme_mono());
-        check_part(w, &hc, TIKU_EVENT_POINTER_DOWN, ZOOM_IN_X, ZOOM_Y, in);
-        CHECK(w->pressed == 0);
-        check_part(w, &hc, TIKU_EVENT_POINTER_UP, ZOOM_IN_X, ZOOM_Y - 60, in);
-        CHECK(w->pressed == -1 && w->range == 3u);
-        check_part(w, &hc, TIKU_EVENT_POINTER_DOWN, ZOOM_OUT_X, ZOOM_Y, out);
-        check_part(w, &hc, TIKU_EVENT_DEACTIVATED, 0, 0, out);
-        CHECK(w->pressed == -1);
-        check_part(w, &hc, TIKU_EVENT_POINTER_DOWN, sync.x + 9, sync.y + 9,
-                   sync);
-        check_part(w, &hc, TIKU_EVENT_POINTER_UP, 2, 2, sync);
-        CHECK(!w->core.sync_pressed);
+    /* A press and its end redraw one button, in each theme, in the host's
+     * window and in a frame of the widget's own. */
+    for (int own = 0; own < 2; own++) {
+        map_clear();
+        mhttp.tiles = MOCK_TILE_CELLS;
+        wh_framed = own;
+        w = start_flights("place=28.5,77.1\nrange=10\n", &hc, &svcs, &t);
+        run_to_map(w, &t, 900);
+        run_ticks(app, w, &t, 200);
+        CHECK(fl_rain_drawn(w) && w->table[w->live].count > 0u);
+        CHECK((w->core.win.frame != NULL) == own);
+        for (int theme = 0; theme < 3; theme++) {
+            tiku_theme_set(theme == 0 ? NULL : theme == 1 ? tiku_theme_dark()
+                                                          : tiku_theme_mono());
+            check_buttons(w, &hc, in, out);
+        }
+        tiku_theme_set(NULL);
+        if (own) break;
+
+        /* A host without redraw_part() draws the window for a press. */
+        svcs.redraw_part = NULL;
+        hc.px[0] = 0x01020304u;
+        drawn = hc.redraws;
+        tap_zoom(w, 1);
+        CHECK(hc.redraws == drawn + 2 && hc.px[0] != 0x01020304u);
+        CHECK(w->range == 2u);
+        app->stop(w);
+        free(hc.px);
     }
-    tiku_theme_set(NULL);
 
     /* A closer range shows the present map, enlarged, in the first drawing.
      * The settings file has the range 3 s later, and not while a button is

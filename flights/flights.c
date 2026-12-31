@@ -90,6 +90,10 @@
 #define FL_ROWS_US       5000000LL   /**< Time between updates of the list */
 #define FL_REFUSED_US    3000000LL   /**< Time that a refusal shows */
 #define FL_TAP_PX        16      /**< Farthest a tap may be from a mark */
+#define FL_DOUBLE_PX     24      /**< The same for the second of two taps */
+#define FL_DOUBLE_US     600000LL    /**< Most time from the first to it */
+#define FL_PINCH_PX      32      /**< Least distance taken for two fingers */
+#define FL_PINCH_LEAST   1.2f    /**< Least change that leads to a range */
 #define FL_NAMES         24      /**< Most callsigns drawn on the map */
 #define FL_FIXED         4       /**< Texts that are part of the map */
 #define FL_LINES         9       /**< Most lines that describe an aircraft */
@@ -188,10 +192,28 @@ static fl_layout_t fl_layout(const fl_app_t *st)
     return l;
 }
 
-/** @brief Return the nautical miles that a pixel of the map stands for. */
+/** @brief Return the nautical miles that a pixel stands for in a range. */
+static float fl_range_step(unsigned range)
+{
+    return (float)fl_range_nm[range] / (float)FL_RADIUS;
+}
+
+/** @brief Return the nautical miles that a pixel of the view stands for. */
 static float fl_step(const fl_app_t *st)
 {
-    return (float)fl_range_nm[st->range] / (float)FL_RADIUS;
+    return fl_range_step(st->range);
+}
+
+/** @brief Return the same for the map as it is drawn, also in a pinch. */
+static float fl_drawn_step(const fl_app_t *st)
+{
+    return st->pinch > 0.0f ? st->pinch : fl_step(st);
+}
+
+/** @brief Return the range that the rings and the zoom buttons name. */
+static unsigned fl_named(const fl_app_t *st)
+{
+    return st->pinch > 0.0f ? st->pinch_to : st->range;
 }
 
 /** @brief Return the distance from the centre to a corner of the map. */
@@ -248,7 +270,8 @@ static void fl_map_forget(fl_app_t *st)
         st->packed[i].bytes = NULL;
     }
     free(st->left);
-    st->left = NULL;
+    free(st->wider);
+    st->left = st->wider = NULL;
     st->maps_unsaved = 0u;
 }
 
@@ -986,7 +1009,7 @@ static int fl_stale(const fl_app_t *st)
 static fl_mark_t fl_mark(const fl_app_t *st, const fl_layout_t *l,
                          const fl_air_t *a)
 {
-    float scale = 1.0f / fl_step(st);
+    float scale = 1.0f / fl_drawn_step(st);
     float east, north;
     fl_mark_t m;
 
@@ -1271,11 +1294,25 @@ static void fl_rain_lay(fl_app_t *st)
     }
 }
 
+/** @brief Set a row of the map as a pinch shows it, from the view and, where
+ *         that ends, from the wider one. */
+static void fl_pinch_row(const fl_app_t *st, int y, uint8_t *out)
+{
+    memset(out, 0, FL_MAP_W);
+    if (fl_view_copy(st->map, st->pinch / fl_step(st), y, 255u, out) > 0 &&
+        st->wider) {
+        (void)fl_view_copy(st->wider,
+                           st->pinch / fl_range_step(st->wider_range), y, 255u,
+                           out);
+    }
+}
+
 /** @brief Draw the map and the rain, or an even ground without them. */
 static void fl_draw_ground(tiku_surface_t *s, fl_app_t *st, tiku_rect_t r)
 {
     tiku_rgb_t ink[(FL_RAIN_CLASSES + 1) << FL_MAP_RAIN];
     uint32_t line[FL_MAP_W];
+    uint8_t row[FL_MAP_W];
     tiku_image_t image = { .px = line, .w = FL_MAP_W, .h = 1 };
     int rain = fl_rain_drawn(st), map = fl_map_drawn(st);
 
@@ -1292,6 +1329,11 @@ static void fl_draw_ground(tiku_surface_t *s, fl_app_t *st, tiku_rect_t r)
     }
     for (int y = 0; y < FL_MAP_H; y++) {
         const uint8_t *in = st->map + (size_t)y * FL_MAP_W;
+
+        if (st->pinch > 0.0f) {
+            fl_pinch_row(st, y, row);
+            in = row;
+        }
         for (int x = 0; x < FL_MAP_W; x++) line[x] = ink[in[x]];
         tiku_paint_image(s, &image, (tiku_rect_t){ r.x, r.y + y, r.w, 1 }, r);
     }
@@ -1344,17 +1386,20 @@ static void fl_draw_map(tiku_surface_t *s, fl_app_t *st, const fl_layout_t *l,
     const tiku_rect_t info = { l->map.x + l->map.w - 3 - FL_INFO_PX,
                                l->map.y + l->map.h - 3 - FL_INFO_PX,
                                FL_INFO_PX, FL_INFO_PX };
+    unsigned named = fl_named(st);
+    float grown = fl_range_step(named) / fl_drawn_step(st);
+    int ring_r[2] = { fl_round(0.5f * FL_RADIUS * grown),
+                      fl_round((float)FL_RADIUS * grown) };
     const char *text[FL_FIXED] = {
-        "N", fl_ring_label[st->range][0], fl_ring_label[st->range][1],
+        "N", fl_ring_label[named][0], fl_ring_label[named][1],
         st->credit == FL_CREDIT_LINE ? FL_MAP_CREDIT : ""
     };
 
     fl_draw_ground(s, st, l->map);
     tiku_hline(s, l->map.x, l->cy, l->map.w, cross);
     tiku_line(s, l->cx, l->map.y, l->cx, l->map.y + l->map.h - 1, 1, cross);
-    for (int i = 1; i <= 2; i++) {
-        int r = FL_RADIUS * i / 2;
-        tiku_ring_arc(s, l->cx, l->cy, r, r - 1, 1000, ring);
+    for (int i = 0; i < 2; i++) {
+        tiku_ring_arc(s, l->cx, l->cy, ring_r[i], ring_r[i] - 1, 1000, ring);
     }
     if (fl_map_drawn(st)) {
         tiku_fill_circle(s, l->cx, l->cy, 6, fl_dry());
@@ -1365,10 +1410,10 @@ static void fl_draw_map(tiku_surface_t *s, fl_app_t *st, const fl_layout_t *l,
     for (int i = 0; i < FL_FIXED; i++) {
         int w = tiku_text_width(sf, text[i]);
         used[i] = (tiku_rect_t){ i == 0 ? l->cx - w / 2 : l->cx - 3 - w,
-                                 i == 0 ? l->map.y + 3
-                                        : l->cy + FL_RADIUS * i / 2 - sf->height,
-                                 w, sf->height };
-        if (i == FL_FIXED - 1) {
+                                 l->map.y + 3, w, sf->height };
+        if (i == 1 || i == 2) {
+            used[i].y = l->cy + ring_r[i - 1] - sf->height;
+        } else if (i == FL_FIXED - 1) {
             used[i].x = l->map.x + l->map.w - 3 - w;
             used[i].y = l->map.y + l->map.h - 2 - sf->height;
         }
@@ -1777,7 +1822,7 @@ static void fl_draw_zoom(tiku_surface_t *s, const fl_app_t *st,
 {
     const tiku_font_t *sf = wsdk_small_font();
     const tiku_font_t *bold = tiku_font_bold();
-    const char *nm = fl_ring_label[st->range][1];
+    const char *nm = fl_ring_label[fl_named(st)][1];
     int mid = l->range.x + l->range.w / 2;
 
     for (int i = 0; i < 2; i++) {
@@ -2045,6 +2090,107 @@ static void fl_tap(fl_app_t *st, const fl_layout_t *l, int x, int y)
     }
 }
 
+/** @brief Zoom one range closer and return 1 if a tap of the map follows
+ *         another at the same place. */
+static int fl_double_tap(fl_app_t *st, const tiku_event_t *ev)
+{
+    int64_t gap = ev->time_us - st->tap_us;
+    long dx = ev->x - st->tap_x, dy = ev->y - st->tap_y;
+    int second = st->tap_us != 0 && gap >= 0 && gap < FL_DOUBLE_US &&
+                 dx * dx + dy * dy <= (long)FL_DOUBLE_PX * FL_DOUBLE_PX &&
+                 st->credit != FL_CREDIT_ALL && fl_can_zoom(st, 0);
+
+    st->tap_us = second ? 0 : ev->time_us;
+    st->tap_x = ev->x;
+    st->tap_y = ev->y;
+    if (second) fl_set_range(st, st->range - 1u);
+    return second;
+}
+
+/**
+ * @brief Keep a view for the edges of a map that a pinch makes reach farther
+ *        than the range does: of the closest range with a view that covers
+ *        it, or else of the farthest one.
+ */
+static void fl_pinch_edges(fl_app_t *st)
+{
+    unsigned need = st->range, at = FL_RANGES;
+
+    while (need + 1u < FL_RANGES && fl_range_step(need) < st->pinch) need++;
+    if (need == st->wider_for) return;
+    st->wider_for = (uint8_t)need;
+    if (need == st->range || !fl_map_drawn(st)) return;
+    for (unsigned i = need; i < FL_RANGES && at == FL_RANGES; i++) {
+        if (fl_map_find(st, i) && st->packed[i].done == FL_WHOLE) at = i;
+    }
+    for (unsigned i = need - 1u; i > st->range && at == FL_RANGES; i--) {
+        if (fl_map_find(st, i) && st->packed[i].done == FL_WHOLE) at = i;
+    }
+    if (at == FL_RANGES || (st->wider && at == st->wider_range)) return;
+    if (!st->wider) st->wider = malloc(sizeof st->map);
+    if (!st->wider) return;
+    fl_map_unpack(st->packed[at].bytes, st->packed[at].len, st->wider);
+    st->wider_range = (uint8_t)at;
+}
+
+/** @brief Return the range nearest to what a pinch shows, which is another
+ *         one than before if the fingers have moved enough. */
+static unsigned fl_pinch_range(const fl_app_t *st)
+{
+    float was = fl_step(st);
+    unsigned to = 0u;
+
+    while (to + 1u < FL_RANGES &&
+           st->pinch * st->pinch > fl_range_step(to) * fl_range_step(to + 1u)) {
+        to++;
+    }
+    if (to == st->range && st->pinch > was * FL_PINCH_LEAST &&
+        fl_can_zoom(st, 1)) {
+        to++;
+    } else if (to == st->range && st->pinch * FL_PINCH_LEAST < was &&
+               fl_can_zoom(st, 0)) {
+        to--;
+    }
+    return to;
+}
+
+/** @brief End a pinch, with the range that it leads to if @p take is set. */
+static void fl_pinch_end(fl_app_t *st, int take)
+{
+    if (st->pinch <= 0.0f) return;
+    st->pinch = 0.0f;
+    free(st->wider);
+    st->wider = NULL;
+    if (take && st->pinch_to != st->range) fl_set_range(st, st->pinch_to);
+    wsdk_redraw(&st->core.win);
+}
+
+/** @brief Zoom the map with two fingers, the first of which pressed it. */
+static void fl_pinch(fl_app_t *st, const fl_layout_t *l, const tiku_event_t *ev)
+{
+    int apart = ev->dx > FL_PINCH_PX ? ev->dx : FL_PINCH_PX;
+    int landed = ev->dy > FL_PINCH_PX ? ev->dy : FL_PINCH_PX;
+    float least = fl_range_step(0u), most = fl_range_step(FL_RANGES - 1u);
+    unsigned named = fl_named(st);
+
+    if (ev->button == 0u) {
+        fl_pinch_end(st, 1);
+        return;
+    }
+    if (!st->map_pressed) return;
+    if (st->pinch <= 0.0f) st->wider_for = st->range;
+    st->map_pressed = 2u;
+    st->tap_us = 0;
+    st->pinch = fl_step(st) * (float)landed / (float)apart;
+    if (st->pinch < least) st->pinch = least;
+    if (st->pinch > most) st->pinch = most;
+    st->pinch_to = (uint8_t)fl_pinch_range(st);
+    st->settled_us = st->core.last_poll_us + FL_SETTLE_US;
+    fl_pinch_edges(st);
+    wsdk_redraw_part(&st->core.win, l->map);
+    if (fl_named(st) != named) wsdk_redraw_part(&st->core.win, l->range);
+}
+
 /** @brief Return the zoom button at a position that can be used, or -1. */
 static int fl_zoom_hit(const fl_app_t *st, const fl_layout_t *l, int x, int y)
 {
@@ -2160,16 +2306,20 @@ static int fl_event(void *state, const tiku_event_t *ev)
         } else if (button >= 0) {
             fl_redraw_button(st, &l, button);
         }
-        if (st->map_pressed && wsdk_pt_in(l.map, ev->x, ev->y)) {
-            fl_tap(st, &l, ev->x, ev->y);
+        fl_pinch_end(st, 1);
+        if (st->map_pressed == 1u && wsdk_pt_in(l.map, ev->x, ev->y)) {
+            if (!fl_double_tap(st, ev)) fl_tap(st, &l, ev->x, ev->y);
             wsdk_redraw(&st->core.win);
         }
         st->map_pressed = 0u;
+    } else if (ev->type == TIKU_EVENT_PINCH) {
+        fl_pinch(st, &l, ev);
     } else if (ev->type == TIKU_EVENT_DEACTIVATED) {
         int button = st->pressed;
 
         st->pressed = -1;
         if (button >= 0) fl_redraw_button(st, &l, button);
+        fl_pinch_end(st, 0);
         st->map_pressed = 0u;
     }
     fl_grow_event(st, &l, ev);
@@ -2296,7 +2446,10 @@ static void fl_put_away(fl_app_t *st, int64_t now_us)
 {
     unsigned range = 0u;
 
-    if (st->pressed >= 0 || now_us < st->settled_us + FL_SAVE_US) return;
+    if (st->pressed >= 0 || st->pinch > 0.0f ||
+        now_us < st->settled_us + FL_SAVE_US) {
+        return;
+    }
     if (st->range_unsaved) {
         fl_save(st);
     } else if (st->maps_unsaved != 0u) {
@@ -2315,6 +2468,7 @@ static void fl_tick(void *state, int64_t now_us)
     if (!wnet_core_poll(c, now_us, FL_SLOT)) return;
     st->now_us = now_us;
     if (wsdk_file_stamp(FL_STORE_PATH) != c->cfg_stamp && fl_load(st)) {
+        fl_pinch_end(st, 0);
         wnet_fetch_cancel(&c->fetch);
         wnet_sched_now(&c->sched, now_us);
         wsdk_redraw(&c->win);

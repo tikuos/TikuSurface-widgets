@@ -87,8 +87,11 @@ uncompressed reply and gives a request 20 s.
 Flights is a map of the airborne aircraft around a place, with north up. The
 place is at the centre of the largest ring, whose radius is the chosen range:
 1, 2, 5, 10, 25, 50 or 100 nautical miles. The buttons + and - choose a
-closer and a farther one. The map is wider than the ring and shows the aircraft out
-to its edges. Marks point along the reported track and move
+closer and a farther one, as does a pinch of two fingers on the map: the map
+follows them around the place, and takes the nearest range when they lift. If
+they moved apart or together by a fifth, that is another range than before. A
+double tap on the map is one range closer. The map is wider than the ring and
+shows the aircraft out to its edges. Marks point along the reported track and move
 between refreshes at the reported speed, for at most 300 s. A mark's colour
 gives the altitude; the squawk codes 7500, 7600 and 7700 are red. The Mono
 theme has four greys for the altitude, darkest below 5,000 feet, and does

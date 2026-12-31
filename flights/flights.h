@@ -165,7 +165,17 @@ typedef struct {
     uint8_t     range;         /**< Index of the range shown */
     uint8_t     live;          /**< Table shown; the other is read into */
     int8_t      pressed;       /**< Zoom button pressed, or -1 */
-    uint8_t     map_pressed;
+    uint8_t     map_pressed;   /**< 1, or 2 once two fingers were on it */
+    float       pinch;         /**< Nautical miles that a pixel stands for while
+                                *   two fingers set them, or zero */
+    uint8_t     pinch_to;      /**< Range to show when the fingers lift */
+    uint8_t     wider_for;     /**< Range that reaches as far as the pinch */
+    uint8_t     wider_range;
+    uint8_t    *wider;         /**< View of that range or another farther one,
+                                *   for the edges of the map, or NULL */
+    int64_t     tap_us;        /**< Time of the last tap of the map, or zero */
+    int         tap_x;
+    int         tap_y;
     int         asked_nm;      /**< Radius of the open request */
     int         loaded_nm;     /**< Radius of the table shown */
     float       lat;

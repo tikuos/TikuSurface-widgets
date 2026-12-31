@@ -3924,6 +3924,296 @@ static const char *row_flight(const fl_app_t *w, int row)
     return w->table[w->live].row[w->order[row]].flight;
 }
 
+/** @brief Report two fingers on the map, at these distances now and when the
+ *         second landed, or with @p on zero the lift of one. */
+static void send_pinch(fl_app_t *w, unsigned on, int apart, int landed)
+{
+    tiku_event_t ev = { .type = TIKU_EVENT_PINCH, .button = on, .x = MAP_CX,
+                        .y = MAP_CY, .dx = apart, .dy = landed };
+
+    CHECK(widget_flights_app.event(w, &ev) == 0);
+}
+
+/** @brief Tap a position at a time in milliseconds. */
+static void tap_at(fl_app_t *w, int x, int y, int ms)
+{
+    tiku_event_t ev = { .type = TIKU_EVENT_POINTER_DOWN, .button = 1u, .x = x,
+                        .y = y, .time_us = (int64_t)ms * 1000 };
+
+    (void)widget_flights_app.event(w, &ev);
+    ev.type = TIKU_EVENT_POINTER_UP;
+    (void)widget_flights_app.event(w, &ev);
+}
+
+/** @brief Copy the map as it is drawn. */
+static void keep_map(const w_host_t *hc, tiku_rgb_t *out)
+{
+    for (int y = 0; y < MAP_H; y++) {
+        for (int x = 0; x < MAP_W; x++) {
+            out[y * MAP_W + x] = pixel(hc, MAP_X + x, MAP_Y + y);
+        }
+    }
+}
+
+/** @brief Count the pixels that differ, but for those nearer to the middle
+ *         than @p in parts of a thousand of the way to the edges. */
+static int maps_differ(const tiku_rgb_t *a, const tiku_rgb_t *b, int in)
+{
+    int differ = 0;
+
+    for (int y = 0; y < MAP_H; y++) {
+        for (int x = 0; x < MAP_W; x++) {
+            int far = abs(2 * x - MAP_W) * 1000 >= in * MAP_W ||
+                      abs(2 * y - MAP_H) * 1000 >= in * MAP_H;
+
+            differ += far && a[y * MAP_W + x] != b[y * MAP_W + x];
+        }
+    }
+    return differ;
+}
+
+/** @brief Two fingers on the map zoom it, and so does a second tap. */
+static void test_flights_pinch(void)
+{
+    static tiku_rgb_t held[MAP_W * MAP_H], after[MAP_W * MAP_H];
+    static const tiku_rect_t map = { MAP_X, MAP_Y, MAP_W, MAP_H };
+    /* Aircraft that stand still 2 miles north and 5 miles west. */
+    static const char near[] =
+        "{\"ac\":[{\"hex\":\"bb0001\",\"flight\":\"AIC1\",\"alt_baro\":9000,"
+        "\"lat\":28.533333,\"lon\":77.100000,\"seen_pos\":0.1},\n"
+        "{\"hex\":\"bb0002\",\"flight\":\"AIC2\",\"alt_baro\":9000,"
+        "\"lat\":28.500000,\"lon\":77.005175,\"seen_pos\":0.1}],"
+        "\"msg\":\"No error\"}\n";
+    const tiku_app_descriptor_t *app = &widget_flights_app;
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    char store[512], text[512];
+    char chosen[8];
+    fl_app_t *w;
+    int t, drawn, at;
+    uint32_t asked;
+
+    /* A view of 25 miles is kept, and one of 10 miles is shown. */
+    map_clear();
+    mhttp.tiles = MOCK_TILE_CELLS;
+    w = open_flights("place=28.5,77.1\nrange=25\n", &hc, &svcs, &t);
+    mhttp.aircraft = near;
+    run_to_map(w, &t, 900);
+    tap_zoom(w, 1);
+    run_to_map(w, &t, 900);
+    run_ticks(app, w, &t, 200);
+    CHECK(w->range == 3u && w->map_ready && w->packed[4].done == FL_WHOLE);
+    w->rain.zoom = 0;
+    tap_map(w, 0.0f, 2.0f);
+    CHECK(strcmp(w->chosen, "bb0001") == 0);
+    wh_redraw(&hc, 1u);
+
+    /* Fingers that did not press the map first do nothing. */
+    drawn = hc.redraws;
+    send_pinch(w, 1u, 200, 100);
+    send_pinch(w, 0u, 200, 100);
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, COL_X + 5, MAP_Y + 5);
+    send_pinch(w, 1u, 200, 100);
+    send_pointer(w, TIKU_EVENT_POINTER_UP, COL_X + 5, MAP_Y + 5);
+    CHECK(w->pinch <= 0.0f && w->range == 3u && hc.redraws == drawn);
+
+    /* The map follows the fingers, and only it is drawn, with the name of
+     * the range if that changes. At twice the distance all of it is as it
+     * is when they lift: the present map, enlarged. */
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, MAP_CX - 50, MAP_CY);
+    send_pinch(w, 1u, 100, 100);
+    CHECK(hc.redraws == drawn + 1 && memcmp(&hc.part, &map, sizeof map) == 0);
+    CHECK(w->pinch_to == 3u);
+    send_pinch(w, 1u, 130, 100);
+    CHECK(hc.redraws == drawn + 3 && hc.part.x > MAP_X + MAP_W);
+    CHECK(w->pinch_to == 2u && w->range == 3u);
+    send_pointer(w, TIKU_EVENT_POINTER_MOVE, MAP_CX - 87, MAP_CY);
+    send_pinch(w, 1u, 200, 100);
+    CHECK(hc.redraws == drawn + 4 && memcmp(&hc.part, &map, sizeof map) == 0);
+    keep_map(&hc, held);
+    wh_redraw(&hc, 1u);
+    keep_map(&hc, after);
+    CHECK(maps_differ(held, after, 0) == 0);
+    memcpy(chosen, w->chosen, sizeof chosen);
+    send_pinch(w, 0u, 200, 100);
+    CHECK(w->range == 2u && w->pinch <= 0.0f && w->wider == NULL);
+    CHECK(hc.part.w == 0);
+    keep_map(&hc, after);
+    CHECK(maps_differ(held, after, 0) == 0);
+
+    /* The finger that stays taps nothing, though an aircraft is under it,
+     * but can pinch again. */
+    send_pinch(w, 1u, 50, 100);
+    CHECK(w->pinch_to == 3u);
+    send_pinch(w, 0u, 50, 100);
+    CHECK(w->range == 3u);
+    send_pointer(w, TIKU_EVENT_POINTER_UP, MAP_CX - 87, MAP_CY);
+    CHECK(memcmp(chosen, w->chosen, sizeof chosen) == 0 && !w->map_pressed);
+
+    /* Around a map that is made smaller is the kept view of a farther range,
+     * which all of the map has when the fingers lift. */
+    CHECK(w->map_ready);
+    w->rain.zoom = 0;
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, MAP_CX - 87, MAP_CY);
+    send_pinch(w, 1u, 80, 200);
+    CHECK(w->pinch_to == 4u && w->wider && w->wider_range == 4u);
+    keep_map(&hc, held);
+    send_pinch(w, 0u, 80, 200);
+    CHECK(w->range == 4u && w->map_ready && w->wider == NULL);
+    keep_map(&hc, after);
+    CHECK(maps_differ(held, after, 420) == 0);
+    CHECK(maps_differ(held, after, 0) > 1000);
+    send_pointer(w, TIKU_EVENT_POINTER_UP, MAP_CX - 87, MAP_CY);
+    tap_range(w, 3u);
+
+    /* A small change goes back, as does a pinch that is broken off. */
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, MAP_CX, MAP_CY);
+    send_pinch(w, 1u, 118, 100);
+    send_pinch(w, 0u, 118, 100);
+    CHECK(w->range == 3u);
+    send_pinch(w, 1u, 100, 118);
+    send_pinch(w, 0u, 100, 118);
+    CHECK(w->range == 3u);
+    send_pinch(w, 1u, 100, 300);
+    CHECK(w->pinch_to == 4u && w->wider != NULL);
+    send_pointer(w, TIKU_EVENT_DEACTIVATED, 0, 0);
+    CHECK(w->range == 3u && w->pinch <= 0.0f && w->wider == NULL);
+    send_pinch(w, 1u, 300, 100);
+    CHECK(w->pinch <= 0.0f);
+
+    /* A wide one crosses several ranges and ends at the last. Fingers that
+     * land close together count as a little apart. */
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, MAP_CX, MAP_CY);
+    send_pinch(w, 1u, 40, 180);
+    CHECK(w->pinch_to == 5u);
+    send_pinch(w, 1u, 40, 900);
+    CHECK(w->pinch_to == 6u && fabsf(w->pinch * MAP_R - 100.0f) < 0.01f);
+    send_pinch(w, 1u, 900, 40);
+    CHECK(w->pinch_to == 0u && fabsf(w->pinch * MAP_R - 1.0f) < 0.01f);
+    send_pinch(w, 1u, 64, 1);
+    CHECK(fabsf(w->pinch * MAP_R - 5.0f) < 0.01f);
+    /* The release ends a pinch whose own end was lost. */
+    send_pointer(w, TIKU_EVENT_POINTER_UP, MAP_CX, MAP_CY);
+    CHECK(w->range == 2u && w->pinch <= 0.0f);
+    CHECK(memcmp(chosen, w->chosen, sizeof chosen) == 0);
+
+    /* The settings file is not written while fingers are on the map. */
+    read_store("/data/ts/flights", store, sizeof store);
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, MAP_CX, MAP_CY);
+    send_pinch(w, 1u, 100, 100);
+    run_ticks(app, w, &t, 60);
+    read_store("/data/ts/flights", text, sizeof text);
+    CHECK(w->range_unsaved && strcmp(text, store) == 0);
+    send_pinch(w, 0u, 100, 100);
+    send_pointer(w, TIKU_EVENT_POINTER_UP, MAP_CX, MAP_CY);
+    run_ticks(app, w, &t, 60);
+    read_store("/data/ts/flights", text, sizeof text);
+    CHECK(!w->range_unsaved && strstr(text, "range=5\n") != NULL);
+
+    /* No request starts until the fingers have been still for a while. */
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, MAP_CX, MAP_CY);
+    wnet_sched_now(&w->core.sched, w->core.last_poll_us);
+    asked = mhttp.id;
+    for (int i = 0; i < 6; i++) {
+        send_pinch(w, 1u, 100 + i % 2, 100);
+        run_ticks(app, w, &t, 1);
+    }
+    CHECK(mhttp.id == asked);
+    run_ticks(app, w, &t, 4);
+    CHECK(mhttp.id > asked);
+    send_pinch(w, 0u, 100, 100);
+    send_pointer(w, TIKU_EVENT_POINTER_UP, MAP_CX, MAP_CY);
+
+    /* A second tap at the place of the first zooms closer and leaves the
+     * chosen aircraft; a third one is a first again. */
+    tap_range(w, 3u);
+    tap_at(w, MAP_CX, MAP_CY - 35, 20000);
+    CHECK(w->range == 3u && strcmp(w->chosen, "bb0001") == 0);
+    tap_at(w, MAP_CX + 14, MAP_CY - 19, 20400);
+    CHECK(w->range == 2u && strcmp(w->chosen, "bb0001") == 0);
+    tap_at(w, MAP_CX + 14, MAP_CY - 19, 20600);
+    CHECK(w->range == 2u);
+    /* One that is late, elsewhere, or after a pinch is none. */
+    tap_at(w, MAP_CX + 14, MAP_CY - 19, 21200);
+    CHECK(w->range == 2u);
+    tap_at(w, MAP_CX + 14, MAP_CY - 44, 21300);
+    CHECK(w->range == 2u);
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, MAP_CX + 14, MAP_CY - 44);
+    send_pinch(w, 1u, 100, 100);
+    send_pinch(w, 0u, 100, 100);
+    send_pointer(w, TIKU_EVENT_POINTER_UP, MAP_CX + 14, MAP_CY - 44);
+    tap_at(w, MAP_CX + 14, MAP_CY - 44, 21400);
+    CHECK(w->range == 2u);
+    /* The button of the credits opens and closes them at any speed, and the
+     * closest range has none beyond it. */
+    tap_at(w, MAP_X + MAP_W - 10, MAP_Y + MAP_H - 10, 30000);
+    CHECK(w->credit != FL_CREDIT_NONE);
+    tap_at(w, MAP_X + MAP_W - 10, MAP_Y + MAP_H - 10, 30200);
+    CHECK(w->credit == FL_CREDIT_NONE && w->range == 2u);
+    tap_range(w, 0u);
+    tap_at(w, MAP_CX, MAP_CY - 35, 40000);
+    tap_at(w, MAP_CX, MAP_CY - 35, 40200);
+    CHECK(w->range == 0u);
+
+    /* Another place ends a pinch, and so does closing the window. */
+    tap_range(w, 3u);
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, MAP_CX, MAP_CY);
+    send_pinch(w, 1u, 80, 200);
+    CHECK(w->wider != NULL);
+    write_store("/data/ts/flights", "place=10.004,20.004\nrange=25\n");
+    run_ticks(app, w, &t, 2);
+    CHECK(w->pinch <= 0.0f && w->wider == NULL && w->range == 4u);
+    app->stop(w);
+    free(hc.px);
+
+    /* Without a kept view there is none around the map, and the ring of the
+     * range that comes next is on plain ground. The expanded window has the
+     * same map. */
+    map_clear();
+    w = start_flights("place=28.5,77.1\nrange=10\n", &hc, &svcs, &t);
+    run_to_map(w, &t, 900);
+    w->rain.zoom = 0;
+    send_click(app, w, GROW_X, GROW_Y);
+    CHECK(w->wide);
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, MAP_CX, MAP_CY);
+    send_pinch(w, 1u, 90, 200);
+    CHECK(w->pinch_to == 4u && w->wider == NULL);
+    for (at = 170; at > 0 && pixel(&hc, MAP_CX + at, MAP_CY + at) ==
+                                 pixel(&hc, MAP_CX + 170, MAP_CY + 170); at--) {}
+    CHECK(at >= 137 && at <= 139);  /* 45 degrees on a radius of 174 * 1.125 */
+
+    /* It is looked for once for each range that the map reaches as far as,
+     * and an unfinished one is not taken. */
+    w->packed[4] = w->packed[3];
+    w->packed[4].bytes = malloc(w->packed[3].len);
+    CHECK(w->packed[4].bytes != NULL);
+    memcpy(w->packed[4].bytes, w->packed[3].bytes, w->packed[3].len);
+    send_pinch(w, 1u, 85, 200);
+    CHECK(w->wider == NULL);
+    send_pinch(w, 1u, 60, 200);
+    CHECK(w->wider != NULL && w->wider_range == 4u);
+    send_pointer(w, TIKU_EVENT_DEACTIVATED, 0, 0);
+    w->packed[4].done = FL_WHOLE >> 1;
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, MAP_CX, MAP_CY);
+    send_pinch(w, 1u, 80, 200);
+    CHECK(w->pinch > 0.0f && w->wider == NULL);
+    send_pinch(w, 0u, 80, 200);
+    CHECK(w->range == 4u && w->wide);
+
+    /* A window that closes under the fingers gives the view back. */
+    send_pinch(w, 1u, 250, 100);
+    send_pinch(w, 0u, 250, 100);
+    CHECK(w->range == 3u && w->map_ready);
+    w->packed[4].done = FL_WHOLE;
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, MAP_CX, MAP_CY);
+    send_pinch(w, 1u, 80, 200);
+    CHECK(w->wider != NULL);
+    app->stop(w);
+    free(hc.px);
+    mhttp.tiles = 0;
+    map_clear();
+}
+
 /** @brief The expanded window and its list of the aircraft on the map. */
 static void test_flights_list(const char *preview_dir)
 {
@@ -5345,6 +5635,7 @@ int main(int argc, char **argv)
     test_flights_locality(preview_dir);
     test_flights_map(preview_dir);
     test_flights_zoom();
+    test_flights_pinch();
     test_flights_routes(preview_dir);
     test_flights_list(preview_dir);
     test_flights_time_left();

@@ -336,31 +336,40 @@ static inline void fl_view_only(const fl_view_t *v, uint32_t done, uint8_t *map)
 }
 
 /**
- * @brief Fill the pixels of @p map that are not known from another view of
- *        the same centre. @p ratio is the distance of the pixels of @p map
- *        divided by that of @p from. Return the count of pixels that are
- *        still not known.
+ * @brief Add the bits @p keep of another view of the same centre to the
+ *        pixels of @p out, row @p row of a view, that are not known. @p ratio
+ *        is the distance of the pixels of @p out divided by that of @p from.
+ *        Return the count of pixels that are still not known.
  */
-static inline int fl_view_scale(const uint8_t *from, float ratio, uint8_t *map)
+static inline int fl_view_copy(const uint8_t *from, float ratio, int row,
+                               uint8_t keep, uint8_t *out)
 {
     int32_t by = (int32_t)(ratio * 65536.0f + 0.5f);
+    int32_t y = FL_MAP_H / 2 + (((row - FL_MAP_H / 2) * by + 32768) >> 16);
+    int32_t x = -(FL_MAP_W / 2) * by + 32768;
+    int on = y >= 0 && y < FL_MAP_H, left = 0;
+
+    for (int i = 0; i < FL_MAP_W; i++, x += by) {
+        int32_t at = FL_MAP_W / 2 + (x >> 16);
+
+        if ((out[i] & FL_MAP_KNOWN) != 0u) continue;
+        if (on && at >= 0 && at < FL_MAP_W) {
+            out[i] |= from[y * FL_MAP_W + at] & keep;
+        }
+        left += (out[i] & FL_MAP_KNOWN) == 0u;
+    }
+    return left;
+}
+
+/** @brief Fill what is not known of a view, without rain, from another one
+ *         as fl_view_copy() does. Return the count of pixels still not known. */
+static inline int fl_view_scale(const uint8_t *from, float ratio, uint8_t *map)
+{
     int left = 0;
 
     for (int row = 0; row < FL_MAP_H; row++, map += FL_MAP_W) {
-        int32_t y = FL_MAP_H / 2 + (((row - FL_MAP_H / 2) * by + 32768) >> 16);
-        int32_t x = -(FL_MAP_W / 2) * by + 32768;
-        int on = y >= 0 && y < FL_MAP_H;
-
-        for (int i = 0; i < FL_MAP_W; i++, x += by) {
-            int32_t at = FL_MAP_W / 2 + (x >> 16);
-
-            if ((map[i] & FL_MAP_KNOWN) != 0u) continue;
-            if (on && at >= 0 && at < FL_MAP_W) {
-                map[i] = from[y * FL_MAP_W + at] &
-                         (FL_MAP_COLOUR | FL_MAP_KNOWN);
-            }
-            left += (map[i] & FL_MAP_KNOWN) == 0u;
-        }
+        left += fl_view_copy(from, ratio, row, FL_MAP_COLOUR | FL_MAP_KNOWN,
+                             map);
     }
     return left;
 }

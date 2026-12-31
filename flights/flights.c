@@ -168,7 +168,8 @@ static fl_layout_t fl_layout(const fl_app_t *st)
     l.info = (tiku_rect_t){ l.map.x + l.map.w - FL_INFO_TAP,
                             l.map.y + l.map.h - FL_INFO_TAP, FL_INFO_TAP,
                             FL_INFO_TAP };
-    l.grow = (tiku_rect_t){ l.frame.sync_btn.x - 8 - 66, l.frame.sync_btn.y, 66,
+    l.grow = (tiku_rect_t){ l.frame.sync_btn.x - 8 - WSDK_ICON_W,
+                            l.frame.sync_btn.y, WSDK_ICON_W,
                             l.frame.sync_btn.h };
     l.list = (tiku_rect_t){ 0, 0, 0, 0 };
     if (!st->wide) return l;
@@ -1867,8 +1868,9 @@ static void fl_paint(void *ctx, uint32_t id, tiku_surface_t *s)
                      st->have_air ? badge : NULL, accent, fl_caption(st),
                      st->core.status, st->core.sync_pressed);
     if (fl_can_grow(st)) {
-        tiku_ui_button(s, l.grow, st->wide ? "Shrink" : "Expand",
-                       st->grow_pressed ? TIKU_S_PRESSED : 0u);
+        tiku_ui_symbol_button(s, l.grow, st->wide ? TIKU_SYMBOL_SHRINK
+                                                  : TIKU_SYMBOL_EXPAND,
+                              st->grow_pressed ? TIKU_S_PRESSED : 0u);
     }
     fl_draw_view(s, st, &l, marks, count, accent);
     tiku_frame(s, l.map, tiku_rgb_mix(TIKU_C_DOC, accent, 110u));
@@ -2077,7 +2079,7 @@ static void fl_grow_event(fl_app_t *st, const fl_layout_t *l,
                           const tiku_event_t *ev)
 {
     uint8_t held = st->grow_pressed;
-    int in = wsdk_pt_in(tiku_inset(l->grow, -4), ev->x, ev->y);
+    int in = wsdk_icon_hit(l->grow, ev->x, ev->y);
 
     if (ev->type == TIKU_EVENT_POINTER_DOWN && ev->button == 1u) {
         st->grow_pressed = (uint8_t)(in && fl_can_grow(st));

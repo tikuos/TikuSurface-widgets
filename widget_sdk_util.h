@@ -38,6 +38,7 @@
 /*---------------------------------------------------------------------------*/
 
 #define WSDK_PI 3.14159265f
+#define WSDK_ICON_W 36   /**< Width of a button with a symbol */
 
 /** @brief Export the module entry or a linked descriptor for host tests. */
 #if defined(TIKU_APP_SO) && TIKU_APP_SO
@@ -225,6 +226,14 @@ static inline const tiku_font_t *wsdk_big_font(void)
 static inline int wsdk_pt_in(tiku_rect_t r, int x, int y)
 {
     return tiku_rect_contains(r, x, y);
+}
+
+/** @brief Test a position against a button with a symbol in a banner, which
+ *         also answers 4 pixels beside it and 6 above and below it. */
+static inline int wsdk_icon_hit(tiku_rect_t r, int x, int y)
+{
+    return tiku_rect_contains((tiku_rect_t){ r.x - 4, r.y - 6, r.w + 8,
+                                             r.h + 12 }, x, y);
 }
 
 /** @brief Map a drawing colour through the active theme. */

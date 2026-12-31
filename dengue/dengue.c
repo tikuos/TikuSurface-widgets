@@ -97,8 +97,8 @@ static dengue_layout_t dengue_layout(tiku_rect_t r)
 
     l.hero = (tiku_rect_t){ r.x + pad, r.y + 7, cw, 154 };
     l.banner = (tiku_rect_t){ l.hero.x, l.hero.y, l.hero.w, 38 };
-    l.sync_btn = (tiku_rect_t){ l.banner.x + l.banner.w - 64,
-                                l.banner.y + 6, 58, 26 };
+    l.sync_btn = (tiku_rect_t){ l.banner.x + l.banner.w - 6 - WSDK_ICON_W,
+                                l.banner.y + 6, WSDK_ICON_W, 26 };
     l.card_now = (tiku_rect_t){ l.hero.x, l.hero.y + l.hero.h + 7, half, 84 };
     l.card_year = (tiku_rect_t){ l.card_now.x + half + 6, l.card_now.y,
                                  cw - half - 6, 84 };
@@ -461,7 +461,8 @@ static void dengue_paint(void *ctx, uint32_t id, tiku_surface_t *s)
             tiku_text_centered(s, sf, badge, lvl_lbl, TIKU_C_SELTEXT);
         }
     }
-    tiku_ui_button(s, l.sync_btn, "Sync", st->sync_pressed ? TIKU_S_PRESSED : 0u);
+    tiku_ui_symbol_button(s, l.sync_btn, TIKU_SYMBOL_REFRESH,
+                          st->sync_pressed ? TIKU_S_PRESSED : 0u);
 
     if (st->step != DSYNC_IDLE) {
         snprintf(upd_s, sizeof upd_s, "Syncing...");
@@ -602,14 +603,14 @@ static int dengue_event(void *state, const tiku_event_t *ev)
 
     if (wsdk_common_event(&st->win, ev)) return 1;
     if (ev->type == TIKU_EVENT_POINTER_DOWN && ev->button == 1u &&
-        wsdk_pt_in(l.sync_btn, ev->x, ev->y)) {
+        wsdk_icon_hit(l.sync_btn, ev->x, ev->y)) {
         st->sync_pressed = 1u;
         wsdk_redraw(&st->win);
         return 0;
     }
     if (ev->type == TIKU_EVENT_POINTER_UP && st->sync_pressed) {
         st->sync_pressed = 0u;
-        if (wsdk_pt_in(l.sync_btn, ev->x, ev->y)) {
+        if (wsdk_icon_hit(l.sync_btn, ev->x, ev->y)) {
             dengue_begin_sync(st);
         } else {
             wsdk_redraw(&st->win);

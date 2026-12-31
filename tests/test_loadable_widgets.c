@@ -1227,6 +1227,47 @@ static void init_host(w_host_t *hc, tiku_app_services_t *svcs)
 /* WIDGET TESTS                                                              */
 /*---------------------------------------------------------------------------*/
 
+/** @brief Return 1 if a button of the window is drawn with this symbol, by
+ *         its pixels but for the four at each edge. */
+static int shows_symbol(const w_host_t *hc, tiku_rect_t r, tiku_symbol_t symbol,
+                        unsigned state)
+{
+    static tiku_rgb_t px[64 * 64];
+    tiku_surface_t own = hc->surf;
+    int same = 1;
+
+    own.w = r.w;
+    own.h = r.h;
+    own.stride = 64;
+    own.px = px;
+    own.clip = (tiku_rect_t){ 0, 0, r.w, r.h };
+    tiku_ui_symbol_button(&own, (tiku_rect_t){ 0, 0, r.w, r.h }, symbol, state);
+    for (int y = 4; y < r.h - 4; y++) {
+        for (int x = 4; x < r.w - 4; x++) {
+            same &= px[y * 64 + x] ==
+                    hc->surf.px[(r.y + y) * hc->surf.stride + r.x + x];
+        }
+    }
+    return same;
+}
+
+/** @brief Press Dengue at one place, release at another, and run its ticks
+ *         from @p tick on. Return the requests that this starts. */
+static int dengue_asks(void *state, tiku_event_t down, tiku_event_t up, int tick)
+{
+    int seen = mhttp.reqs_seen;
+
+    down.type = TIKU_EVENT_POINTER_DOWN;
+    down.button = up.button = 1u;
+    up.type = TIKU_EVENT_POINTER_UP;
+    CHECK(widget_dengue_app.event(state, &down) == 0);
+    CHECK(widget_dengue_app.event(state, &up) == 0);
+    for (int i = 0; i < 40; i++) {
+        widget_dengue_app.tick(state, (int64_t)(tick + i) * 200000LL);
+    }
+    return mhttp.reqs_seen - seen;
+}
+
 /**
  * @brief Stream the reports, inspect saved totals and change the postal
  *        code.
@@ -1286,6 +1327,21 @@ static void test_dengue(const char *preview_dir)
         widget_dengue_app.tick(state, (int64_t)i * 200000LL);
     }
     CHECK(mhttp.reqs_seen == 8);
+
+    /* The Sync button has a symbol and answers a little beside itself. */
+    {
+        const tiku_rect_t sync = { hc.surf.w - 50, 13, 36, 26 };
+        const tiku_event_t in = { .x = sync.x + 9, .y = sync.y + 9 };
+        const tiku_event_t beside = { .x = sync.x - 4, .y = sync.y - 6 };
+        const tiku_event_t past = { .x = sync.x - 5, .y = sync.y + 9 };
+
+        CHECK(shows_symbol(&hc, sync, TIKU_SYMBOL_REFRESH, 0u));
+        CHECK(dengue_asks(state, in, past, 81) == 0);
+        CHECK(dengue_asks(state, past, in, 121) == 0);
+        /* The place of the postcode is known by now, which leaves three. */
+        CHECK(dengue_asks(state, in, beside, 161) == 3);
+        CHECK(dengue_asks(state, beside, in, 201) == 3);
+    }
 
     widget_dengue_app.stop(state);
     free(hc.px);
@@ -3818,7 +3874,7 @@ static void test_flights_routes(const char *preview_dir)
 
 /* Layout of the expanded window: its button, the list and a row of it. */
 enum {
-    WIDE_W = 990, WIDE_H = 500, GROW_X = 559, SHRINK_X = 877, GROW_Y = 26,
+    WIDE_W = 990, WIDE_H = 500, GROW_X = 596, SHRINK_X = 914, GROW_Y = 26,
     LIST_X = 469, LIST_Y = 75, LIST_W = 503, LIST_H = 409, ROW_H = 41
 };
 
@@ -3905,9 +3961,18 @@ static void test_flights_list(const char *preview_dir)
     run_ticks(app, w, &t, 200);
     CHECK(!w->wide && w->have_air && mhttp.route_tries == 0);
 
-    /* The button shows its press, and acts when it is released on it. */
+    /* The button shows its press, and acts when it is released on it or a
+     * little beside it. */
+    CHECK(shows_symbol(&hc, (tiku_rect_t){ GROW_X - 18, 13, 36, 26 },
+                       TIKU_SYMBOL_EXPAND, 0u));
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, GROW_X - 18 - 5, GROW_Y);
+    CHECK(!w->grow_pressed);
+    send_pointer(w, TIKU_EVENT_POINTER_UP, GROW_X, GROW_Y);
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, GROW_X - 18 - 4, GROW_Y);
+    CHECK(w->grow_pressed && hc.resizes == 0);
+    send_pointer(w, TIKU_EVENT_POINTER_UP, 2, 2);
     send_pointer(w, TIKU_EVENT_POINTER_DOWN, GROW_X, GROW_Y);
-    CHECK(w->grow_pressed && hc.part.w == 66 && hc.resizes == 0);
+    CHECK(w->grow_pressed && hc.part.w == 36 && hc.resizes == 0);
     send_pointer(w, TIKU_EVENT_POINTER_UP, GROW_X, GROW_Y + 60);
     CHECK(!w->grow_pressed && hc.resizes == 0 && !w->wide);
 
@@ -3982,6 +4047,8 @@ static void test_flights_list(const char *preview_dir)
     /* The range changes the list, and the button gives the window back. */
     send_click(app, w, MAP_X + 52 + 80 + 26, MAP_BOTTOM + 30);
     CHECK(w->range == 4u && w->listed < 5);
+    CHECK(shows_symbol(&hc, (tiku_rect_t){ SHRINK_X - 18, 13, 36, 26 },
+                       TIKU_SYMBOL_SHRINK, 0u));
     send_click(app, w, SHRINK_X, GROW_Y);
     CHECK(!w->wide && hc.surf.w == FL_W_TEST && hc.surf.h == FL_H_TEST);
     CHECK(strcmp(w->chosen, "ee0002") == 0);
@@ -4074,7 +4141,7 @@ static void test_flights_list(const char *preview_dir)
     w = open_flights("place=1.3521,103.8198\n", &hc, &svcs, &t);
     svcs.resize = NULL;
     wh_redraw(&hc, 1u);
-    CHECK(pixel(&hc, GROW_X - 30, GROW_Y) == pixel(&hc, GROW_X - 60, GROW_Y));
+    CHECK(pixel(&hc, GROW_X - 14, GROW_Y) == pixel(&hc, GROW_X - 60, GROW_Y));
     send_click(app, w, GROW_X, GROW_Y);
     CHECK(!w->wide && hc.resizes == 0);
     app->stop(w);
@@ -4748,9 +4815,21 @@ static void check_buttons(fl_app_t *w, w_host_t *hc, tiku_rect_t in,
     check_part(w, hc, TIKU_EVENT_POINTER_DOWN, ZOOM_OUT_X, ZOOM_Y, out);
     check_part(w, hc, TIKU_EVENT_DEACTIVATED, 0, 0, out);
     CHECK(w->pressed == -1);
+    CHECK(shows_symbol(hc, sync, TIKU_SYMBOL_REFRESH, 0u));
     check_part(w, hc, TIKU_EVENT_POINTER_DOWN, sync.x + 9, sync.y + 9, sync);
+    CHECK(shows_symbol(hc, sync, TIKU_SYMBOL_REFRESH, TIKU_S_PRESSED));
     check_part(w, hc, TIKU_EVENT_POINTER_UP, 2, 2, sync);
     CHECK(!w->core.sync_pressed);
+
+    /* It answers 4 pixels beside itself and 6 above and below. */
+    for (int i = 0; i < 4; i++) {
+        int off = i & 1, x = i < 2 ? sync.x - 4 - off : sync.x + 9;
+        int y = i < 2 ? sync.y + 9 : sync.y + sync.h + 5 + off;
+
+        send_pointer(w, TIKU_EVENT_POINTER_DOWN, x, y);
+        CHECK(w->core.sync_pressed == !off);
+        send_pointer(w, TIKU_EVENT_POINTER_UP, 2, 2);
+    }
 }
 
 /**

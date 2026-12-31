@@ -65,6 +65,9 @@ its file under `/data/ts/`, which Settings edits.
 | Releases | `repos`: up to six `owner/name` repositories | GitHub release feeds |
 | Status | `pages`: up to six hosts that serve `/history.atom` | incident history of pages hosted on Statuspage |
 
+The button at the right of a widget's title, a circle that ends in an arrow, is
+Sync: the widget requests its data at once.
+
 [widget_net.h](widget_net.h) runs a widget's request and sets the time of
 its next attempt. The firmware runs one widget request at a time, and a
 request started later replaces the one in progress. A widget whose request
@@ -97,8 +100,9 @@ The button at the lower right of the map, an i in a circle, lists the sources
 of the map, the aircraft, the routes, the rain and the place. The list closes
 at the next tap on the map, or after 15 seconds.
 
-Expand gives the widget a window of 990 by 500 pixels in the middle of the
-screen, and Shrink gives it its size and place back. A desktop without that
+The button beside Sync, two arrows that point outward, gives the widget a window
+of 990 by 500 pixels in the middle of the screen. Its arrows then point inward,
+and it gives the widget its size and place back. A desktop without that
 much room leaves it as it is, and the widget says so. The expanded window
 lists the aircraft on the map: those with an airline's callsign and then the
 others, each nearest first. A row has the callsign, the airline, the type, the

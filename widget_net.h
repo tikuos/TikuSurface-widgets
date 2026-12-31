@@ -761,8 +761,8 @@ static inline wnet_frame_t wnet_frame(tiku_rect_t r)
     l.card = (tiku_rect_t){ r.x + WNET_PAD, r.y + 7, r.w - 2 * WNET_PAD,
                             r.h - 14 };
     l.banner = (tiku_rect_t){ l.card.x, l.card.y, l.card.w, WNET_BANNER_H };
-    l.sync_btn = (tiku_rect_t){ l.banner.x + l.banner.w - 64, l.banner.y + 6,
-                                58, 26 };
+    l.sync_btn = (tiku_rect_t){ l.banner.x + l.banner.w - 6 - WSDK_ICON_W,
+                                l.banner.y + 6, WSDK_ICON_W, 26 };
     l.sub = (tiku_rect_t){ l.card.x + 10, l.banner.y + l.banner.h + 1,
                            l.card.w - 20, WNET_SUB_H };
     l.body = (tiku_rect_t){ l.card.x, l.sub.y + l.sub.h, l.card.w,
@@ -824,7 +824,8 @@ static inline void wnet_paint_frame(tiku_surface_t *s, const wnet_frame_t *l,
             tiku_text_centered(s, sf, pill, badge, TIKU_C_SELTEXT);
         }
     }
-    tiku_ui_button(s, l->sync_btn, "Sync", sync_pressed ? TIKU_S_PRESSED : 0u);
+    tiku_ui_symbol_button(s, l->sync_btn, TIKU_SYMBOL_REFRESH,
+                          sync_pressed ? TIKU_S_PRESSED : 0u);
 
     if (status && status[0] != '\0') {
         tiku_text(s, sf, l->sub.x + l->sub.w - status_w, sub_y, status, quiet);
@@ -845,7 +846,7 @@ static inline int wnet_sync_event(const wnet_frame_t *l, const tiku_event_t *ev,
                                   uint8_t *pressed, wsdk_win_t *win)
 {
     if (ev->type == TIKU_EVENT_POINTER_DOWN && ev->button == 1u &&
-        wsdk_pt_in(l->sync_btn, ev->x, ev->y)) {
+        wsdk_icon_hit(l->sync_btn, ev->x, ev->y)) {
         *pressed = 1u;
         wsdk_redraw(win);
         return 0;
@@ -853,7 +854,7 @@ static inline int wnet_sync_event(const wnet_frame_t *l, const tiku_event_t *ev,
     if (ev->type == TIKU_EVENT_POINTER_UP && *pressed) {
         *pressed = 0u;
         wsdk_redraw(win);
-        return wsdk_pt_in(l->sync_btn, ev->x, ev->y);
+        return wsdk_icon_hit(l->sync_btn, ev->x, ev->y);
     }
     if (ev->type == TIKU_EVENT_DEACTIVATED && *pressed) {
         *pressed = 0u;

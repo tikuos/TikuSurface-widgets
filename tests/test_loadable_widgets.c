@@ -1061,6 +1061,9 @@ typedef struct {
     int            redraws;
     int            place_hint;
     int            sizeable_called;
+    tiku_rect_t    part;        /**< Part drawn last, empty after a whole one */
+    int            resizes;
+    int            no_room;     /**< Refuse to change the size */
 } w_host_t;
 
 /** @brief Retain a widget's paint callback and create the test window. */
@@ -1086,6 +1089,7 @@ static void wh_redraw(void *ctx, uint32_t id)
 {
     w_host_t *hc = ctx;
     hc->redraws++;
+    hc->part = (tiku_rect_t){ 0, 0, 0, 0 };
     if (hc->px && hc->paint) hc->paint(hc->paint_ctx, id, &hc->surf);
 }
 
@@ -1096,10 +1100,30 @@ static void wh_redraw_part(void *ctx, uint32_t id, tiku_rect_t part)
     tiku_surface_t view = hc->surf;
 
     hc->redraws++;
+    hc->part = part;
     view.damage = part;
     view.damage_active = 1;
     tiku_clip_reset(&view);
     if (hc->px && hc->paint) hc->paint(hc->paint_ctx, id, &view);
+}
+
+/** @brief Give the window another size, or refuse it. */
+static int wh_resize(void *ctx, uint32_t id, int w, int h)
+{
+    w_host_t *hc = ctx;
+    tiku_rgb_t *px;
+
+    (void)id;
+    hc->resizes++;
+    if (hc->no_room) return -1;
+    px = calloc((size_t)w * (size_t)h, sizeof *px);
+    if (!px) return -1;
+    free(hc->px);
+    hc->px = hc->surf.px = px;
+    hc->surf.w = hc->surf.stride = w;
+    hc->surf.h = h;
+    hc->surf.clip = (tiku_rect_t){ 0, 0, w, h };
+    return 0;
 }
 
 /** @brief Make the next hosts take frames, as one in another process does. */
@@ -1193,6 +1217,7 @@ static void init_host(w_host_t *hc, tiku_app_services_t *svcs)
         svcs->open_drawn = wh_open_drawn;
         svcs->redraw = wh_redraw;
         svcs->redraw_part = wh_redraw_part;
+        svcs->resize = wh_resize;
     }
     svcs->place = wh_place;
     svcs->sizeable = wh_sizeable;
@@ -3791,6 +3816,341 @@ static void test_flights_routes(const char *preview_dir)
     map_clear();
 }
 
+/* Layout of the expanded window: its button, the list and a row of it. */
+enum {
+    WIDE_W = 990, WIDE_H = 500, GROW_X = 559, SHRINK_X = 877, GROW_Y = 26,
+    LIST_X = 469, LIST_Y = 75, LIST_W = 503, LIST_H = 409, ROW_H = 41
+};
+
+/** @brief Return whether a line of a row of the list, as scrolled, shows a
+ *         text at its left or right end. */
+static int row_shows(const w_host_t *hc, const fl_app_t *w, int row, int line,
+                     int right, const char *text, tiku_rgb_t ink)
+{
+    static tiku_rgb_t px[ROW_H * LIST_W];
+    const tiku_font_t *sf = wsdk_small_font();
+    int wide = tiku_text_width(sf, text), all = 1;
+    int top = LIST_Y + row * ROW_H - w->scroll;
+    int x = right ? LIST_X + LIST_W - 8 - 6 - wide : LIST_X + 18;
+    int y = top + (line == 0 ? 11 : 29) - sf->height / 2;
+    tiku_surface_t s = hc->surf;
+
+    if (line == 0 && !right) {
+        x += tiku_text_width(tiku_font_bold(),
+                             w->table[w->live].row[w->order[row]].flight) + 10;
+    }
+    s.px = px;
+    s.w = s.stride = LIST_W;
+    s.h = ROW_H;
+    s.clip = (tiku_rect_t){ 0, 0, LIST_W, ROW_H };
+    tiku_fill(&s, s.clip, pixel(hc, LIST_X + 1, top + 1));
+    wsdk_text(&s, sf, 0, 0, text, ink);
+    for (int j = 0; j < sf->height; j++) {
+        for (int i = 0; i < wide; i++) {
+            all &= (px[j * LIST_W + i] & 0xffffffu) == pixel(hc, x + i, y + j);
+        }
+    }
+    return all;
+}
+
+/** @brief Deliver one pointer event. */
+static void send_pointer(void *state, tiku_event_type_t type, int x, int y)
+{
+    tiku_event_t ev = { .type = type, .x = x, .y = y,
+                        .button = type == TIKU_EVENT_POINTER_MOVE ? 0u : 1u };
+
+    (void)widget_flights_app.event(state, &ev);
+}
+
+/** @brief Return the callsign in a row of the list. */
+static const char *row_flight(const fl_app_t *w, int row)
+{
+    return w->table[w->live].row[w->order[row]].flight;
+}
+
+/** @brief The expanded window and its list of the aircraft on the map. */
+static void test_flights_list(const char *preview_dir)
+{
+    static const char list[] =
+        "{\"ac\":["
+        "{\"hex\":\"ee0004\",\"flight\":\"N123AB  \",\"t\":\"C172\","
+        "\"r\":\"N123AB\",\"alt_baro\":900,\"baro_rate\":0,"
+        "\"gs\":0,\"track\":0,\"lat\":1.36,\"lon\":103.83},"
+        "{\"hex\":\"ee0002\",\"flight\":\"SIA11   \",\"t\":\"B77W\","
+        "\"alt_baro\":6000,\"gs\":200,\"track\":160,\"baro_rate\":-900,"
+        "\"seen_pos\":0,\"lat\":1.55,\"lon\":103.93},"
+        "{\"hex\":\"ee0001\",\"flight\":\"SIA322  \",\"t\":\"A359\","
+        "\"alt_baro\":9500,\"gs\":300,\"track\":320,\"baro_rate\":1800,"
+        "\"seen_pos\":0,\"lat\":1.45,\"lon\":103.80},"
+        "{\"hex\":\"ee0003\",\"flight\":\"ZZZ99   \",\"t\":\"A320\","
+        "\"alt_baro\":31000,\"baro_rate\":0,\"gs\":0,\"track\":0,"
+        "\"lat\":1.05,\"lon\":103.60},"
+        "{\"hex\":\"ee0005\",\"flight\":\"SIA106  \",\"t\":\"B38M\","
+        "\"alt_baro\":20000,\"gs\":420,\"track\":315,\"baro_rate\":1500,"
+        "\"seen_pos\":0,\"squawk\":\"7700\",\"lat\":1.9,\"lon\":103.2}]}";
+    const tiku_app_descriptor_t *app = &widget_flights_app;
+    tiku_rgb_t quiet = tiku_dim(TIKU_C_TEXT, TIKU_C_DOC);
+    static char many[24000];
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    fl_app_t *w;
+    int t, seen, n = 0, whole, maps;
+
+    map_clear();
+    mhttp.tiles = MOCK_TILE_CELLS;
+    mhttp.routes = 1;
+    w = open_flights("place=1.3521,103.8198\nrange=50\n", &hc, &svcs, &t);
+    mhttp.aircraft = list;
+    /* The nearest aircraft is no airline's, so no route is read. */
+    run_ticks(app, w, &t, 200);
+    CHECK(!w->wide && w->have_air && mhttp.route_tries == 0);
+
+    /* The button shows its press, and acts when it is released on it. */
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, GROW_X, GROW_Y);
+    CHECK(w->grow_pressed && hc.part.w == 66 && hc.resizes == 0);
+    send_pointer(w, TIKU_EVENT_POINTER_UP, GROW_X, GROW_Y + 60);
+    CHECK(!w->grow_pressed && hc.resizes == 0 && !w->wide);
+
+    /* A desktop without room says so for three seconds. */
+    hc.no_room = 1;
+    send_click(app, w, GROW_X, GROW_Y);
+    CHECK(hc.resizes == 1 && !w->wide && hc.surf.w == FL_W_TEST);
+    CHECK(strcmp(fl_caption(w), "No room here to expand") == 0);
+    run_ticks(app, w, &t, 14);
+    CHECK(w->refused_us != 0);
+    run_ticks(app, w, &t, 3);
+    CHECK(w->refused_us == 0 && strstr(fl_caption(w), "room") == NULL);
+    hc.no_room = 0;
+
+    /* The list has the airlines' flights and then the other aircraft, each
+     * nearest first; the routes of its rows are read one after another. */
+    send_click(app, w, GROW_X, GROW_Y);
+    CHECK(w->wide && hc.surf.w == WIDE_W && hc.surf.h == WIDE_H);
+    CHECK(w->listed == 5);
+    CHECK(strcmp(row_flight(w, 0), "SIA322") == 0);
+    CHECK(strcmp(row_flight(w, 1), "SIA11") == 0);
+    CHECK(strcmp(row_flight(w, 2), "ZZZ99") == 0);
+    CHECK(strcmp(row_flight(w, 3), "SIA106") == 0);
+    CHECK(strcmp(row_flight(w, 4), "N123AB") == 0);
+    CHECK(row_shows(&hc, w, 1, 1, 0, "Route: loading", quiet));
+    seen = t;
+    while (mhttp.route_tries < 4 && t < seen + 200) run_ticks(app, w, &t, 1);
+    CHECK(mhttp.route_tries == 4 && t - seen < 60);
+    run_ticks(app, w, &t, 100);
+    CHECK(mhttp.route_tries == 4);
+    wh_redraw(&hc, 1u);
+    CHECK(row_shows(&hc, w, 0, 0, 0, "Singapore Airlines, A359", TIKU_C_TEXT));
+    CHECK(row_shows(&hc, w, 0, 1, 0, "Singapore to London", TIKU_C_TEXT));
+    CHECK(row_shows(&hc, w, 1, 1, 0, "Tokyo to Singapore", TIKU_C_TEXT));
+    CHECK(row_shows(&hc, w, 2, 0, 0, "A320", TIKU_C_TEXT));
+    CHECK(row_shows(&hc, w, 2, 1, 0, "Route unknown", quiet));
+    CHECK(row_shows(&hc, w, 2, 0, 1, "Level", TIKU_C_TEXT));
+    CHECK(row_shows(&hc, w, 3, 0, 1, "Emergency, squawk 7700",
+                    wsdk_color(TIKU_RGB(0xdc, 0x26, 0x26))));
+    CHECK(row_shows(&hc, w, 4, 1, 0, "N123AB", quiet));
+    CHECK(row_shows(&hc, w, 4, 1, 1, "900 ft, 0.8 nm NE", quiet));
+    save_previews(&hc, preview_dir, "flights_list");
+
+    /* Between two updates of the list only the map follows the aircraft. */
+    run_to_map(w, &t, 1500);
+    run_ticks(app, w, &t, 100);
+    n = whole = maps = 0;
+    for (int i = 0; i < 100; i++) {
+        int before = hc.redraws;
+
+        run_ticks(app, w, &t, 1);
+        if (hc.redraws == before) continue;
+        n += hc.part.w == LIST_W;
+        maps += hc.part.w == MAP_W && hc.redraws == before + 1;
+        whole += hc.part.w == 0;
+    }
+    CHECK(n >= 3 && n <= 4 && maps >= 10 && whole <= 1);
+
+    /* A tapped row chooses its aircraft, which the map then rings. A press
+     * that leaves the row scrolls instead, if there is more to see. */
+    send_click(app, w, LIST_X + 100, LIST_Y + ROW_H + 20);
+    CHECK(strcmp(w->chosen, "ee0002") == 0);
+    CHECK(pixel(&hc, LIST_X + 1, LIST_Y + ROW_H + 1) !=
+          pixel(&hc, LIST_X + 1, LIST_Y + 1));
+    send_click(app, w, LIST_X + 100, LIST_Y + 5 * ROW_H + 20);
+    CHECK(strcmp(w->chosen, "ee0002") == 0);
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, LIST_X + 50, LIST_Y + 100);
+    send_pointer(w, TIKU_EVENT_POINTER_MOVE, LIST_X + 50, LIST_Y + 20);
+    send_pointer(w, TIKU_EVENT_POINTER_UP, LIST_X + 50, LIST_Y + 20);
+    CHECK(w->scroll == 0 && strcmp(w->chosen, "ee0002") == 0);
+
+    /* The range changes the list, and the button gives the window back. */
+    send_click(app, w, MAP_X + 52 + 80 + 26, MAP_BOTTOM + 30);
+    CHECK(w->range == 4u && w->listed < 5);
+    send_click(app, w, SHRINK_X, GROW_Y);
+    CHECK(!w->wide && hc.surf.w == FL_W_TEST && hc.surf.h == FL_H_TEST);
+    CHECK(strcmp(w->chosen, "ee0002") == 0);
+    CHECK(panel_line(&hc, 2, "From Tokyo", TIKU_C_TEXT));
+
+    /* So does the desktop, which restores a window by itself. */
+    send_click(app, w, GROW_X, GROW_Y);
+    CHECK(w->wide);
+    (void)wh_resize(&hc, 1u, FL_W_TEST, FL_H_TEST);
+    wh_redraw(&hc, 1u);
+    CHECK(!w->wide);
+    app->stop(w);
+    free(hc.px);
+
+    /* Seventy flights: the list scrolls, stays within its ends, and brings the
+     * aircraft tapped on the map into sight. */
+    n = snprintf(many, sizeof many, "{\"ac\":[");
+    for (int i = 0; i < 70; i++) {
+        n += snprintf(many + n, sizeof many - (size_t)n,
+                      "%s{\"hex\":\"ff%04d\",\"flight\":\"ZZZ%d\",\"gs\":0,"
+                      "\"track\":0,\"lat\":%.4f,\"lon\":103.8198}",
+                      i ? "," : "", i, i + 100, 1.3621 + 0.01 * i);
+    }
+    snprintf(many + n, sizeof many - (size_t)n, "]}");
+    w = open_flights("place=1.3521,103.8198\nrange=50\n", &hc, &svcs, &t);
+    mhttp.aircraft = many;
+    run_ticks(app, w, &t, 200);
+    send_click(app, w, GROW_X, GROW_Y);
+    CHECK(w->listed == 70 && strcmp(row_flight(w, 9), "ZZZ109") == 0);
+    send_pointer(w, TIKU_EVENT_POINTER_DOWN, LIST_X + 50, LIST_Y + 300);
+    send_pointer(w, TIKU_EVENT_POINTER_MOVE, LIST_X + 50, LIST_Y + 296);
+    CHECK(w->scroll == 0);
+    send_pointer(w, TIKU_EVENT_POINTER_MOVE, LIST_X + 50, LIST_Y + 200);
+    CHECK(w->scroll == 100 && hc.part.w == LIST_W && hc.part.h == LIST_H);
+    send_pointer(w, TIKU_EVENT_POINTER_UP, LIST_X + 50, LIST_Y + 200);
+    CHECK(w->chosen[0] == '\0');
+    send_pointer(w, TIKU_EVENT_POINTER_MOVE, LIST_X + 50, LIST_Y + 100);
+    CHECK(w->scroll == 100);
+    send_click(app, w, LIST_X + 50, LIST_Y + 10);
+    CHECK(strcmp(w->chosen, "ff0002") == 0);
+    for (int i = 0; i < 100; i++) {
+        tiku_event_t ev = { .type = TIKU_EVENT_WHEEL, .x = LIST_X + 5,
+                            .y = LIST_Y + 5, .dy = i < 50 ? -3 : 3 };
+        (void)app->event(w, &ev);
+        if (i == 49) CHECK(w->scroll == 70 * ROW_H - LIST_H);
+    }
+    CHECK(w->scroll == 0);
+    tap_map(w, 0.0f, 0.6f + 0.6f * 40.0f);
+    CHECK(w->chosen[0] && w->scroll > 25 * ROW_H);
+    for (int i = 0; i < 70; i++) {
+        if (strcmp(w->table[w->live].row[w->order[i]].hex, w->chosen) == 0) {
+            CHECK(i * ROW_H >= w->scroll &&
+                  (i + 1) * ROW_H <= w->scroll + LIST_H);
+        }
+    }
+
+    /* The rows in sight get their routes first, and then others up to 56
+     * and the chosen aircraft's, each once an hour. */
+    CHECK(fl_route_find(w->routes, row_flight(w, 69)) == NULL);
+    for (int i = 0; i < 50; i++) {
+        tiku_event_t ev = { .type = TIKU_EVENT_WHEEL, .x = LIST_X + 5,
+                            .y = LIST_Y + 5, .dy = -3 };
+        (void)app->event(w, &ev);
+    }
+    for (int i = 0; i < 12; i++) {
+        seen = mhttp.route_tries;
+        for (int k = 0; k < 100 && mhttp.route_tries == seen; k++) {
+            run_ticks(app, w, &t, 1);
+        }
+    }
+    CHECK(fl_route_find(w->routes, row_flight(w, 69)) != NULL);
+    run_ticks(app, w, &t, 1500);
+    seen = mhttp.route_tries;
+    CHECK(seen >= 56 && seen <= 60);
+    run_ticks(app, w, &t, 600);
+    CHECK(mhttp.route_tries == seen);
+
+    /* Another place empties the list until its aircraft are read. */
+    CHECK(w->scroll > 0);
+    mhttp.aircraft = "{\"ac\":[]}";
+    write_store("/data/ts/flights", "place=35.5494,139.7798\n");
+    for (int i = 0; i < 100 && w->have_air; i++) run_ticks(app, w, &t, 1);
+    CHECK(!w->have_air && w->listed == 0u && w->scroll == 0);
+    send_click(app, w, LIST_X + 50, LIST_Y + 10);
+    CHECK(w->chosen[0] == '\0');
+    app->stop(w);
+    free(hc.px);
+
+    /* A host that gives no other size shows no button. */
+    w = open_flights("place=1.3521,103.8198\n", &hc, &svcs, &t);
+    svcs.resize = NULL;
+    wh_redraw(&hc, 1u);
+    CHECK(pixel(&hc, GROW_X - 30, GROW_Y) == pixel(&hc, GROW_X - 60, GROW_Y));
+    send_click(app, w, GROW_X, GROW_Y);
+    CHECK(!w->wide && hc.resizes == 0);
+    app->stop(w);
+    free(hc.px);
+    mhttp.tiles = 0;
+    mhttp.routes = 0;
+    map_clear();
+}
+
+/** @brief The time left that a row tells for a flight to Singapore. */
+static void test_flights_time_left(void)
+{
+    static const struct {
+        const char *air;
+        const char *says;
+    } cases[] = {
+        /* 60 nm out at 240 kt: 15 minutes. */
+        { "\"alt_baro\":9000,\"gs\":240,\"lat\":2.3502", "About 15 min left" },
+        /* The same at 36,000 ft: 24 minutes to come down, told in fives. */
+        { "\"alt_baro\":36000,\"gs\":240,\"lat\":2.3502", "About 25 min left" },
+        /* 30 nm out at 300 kt: 6 minutes, and 3 to come down. */
+        { "\"alt_baro\":4500,\"gs\":300,\"baro_rate\":-900,\"lat\":1.8502",
+          "Landing in about 6 min" },
+        { "\"alt_baro\":300,\"gs\":130,\"baro_rate\":-700,\"lat\":1.3602",
+          "Landing" },
+        { "\"alt_baro\":3000,\"gs\":60,\"baro_rate\":0,\"lat\":1.8502",
+          "Level" },
+        { "\"alt_baro\":3000,\"gs\":60,\"baro_rate\":-400,\"lat\":1.8502",
+          "Descending" },
+        { "\"alt_baro\":3000,\"lat\":1.8502", "" }
+    };
+    const tiku_app_descriptor_t *app = &widget_flights_app;
+    char list[300];
+    w_host_t hc;
+    tiku_app_services_t svcs;
+    fl_app_t *w;
+    int t;
+
+    mhttp.routes = 1;
+    for (size_t i = 0u; i < sizeof cases / sizeof cases[0]; i++) {
+        map_clear();
+        w = open_flights("place=1.3502,103.9940\nrange=100\n", &hc, &svcs, &t);
+        snprintf(list, sizeof list, "{\"ac\":[{\"hex\":\"ee0001\",\"flight\":"
+                 "\"SIA11\",\"lon\":103.994,\"seen_pos\":0,%s}]}",
+                 cases[i].air);
+        mhttp.aircraft = list;
+        send_click(app, w, GROW_X, GROW_Y);
+        while (!w->routes[0].flight[0] && t < 2000) run_ticks(app, w, &t, 1);
+        CHECK(row_shows(&hc, w, 0, 1, 0, "Tokyo to Singapore", TIKU_C_TEXT));
+        CHECK(row_shows(&hc, w, 0, 0, 1, cases[i].says, TIKU_C_TEXT));
+        app->stop(w);
+        free(hc.px);
+    }
+
+    /* Hours are told in tens of minutes, and a flight that climbs out is
+     * taken to speed up: 6,000 nm at 450 kt, not at its 280. */
+    for (int up = 0; up < 2; up++) {
+        map_clear();
+        w = open_flights("place=1.3502,103.9940\nrange=100\n", &hc, &svcs, &t);
+        snprintf(list, sizeof list, "{\"ac\":[{\"hex\":\"ee0001\",\"flight\":"
+                 "\"SIA322\",\"lon\":103.994,\"lat\":%s,\"gs\":280,"
+                 "\"baro_rate\":1800,\"alt_baro\":12000}]}",
+                 up ? "1.6502" : "2.3502");
+        mhttp.aircraft = list;
+        send_click(app, w, GROW_X, GROW_Y);
+        while (!w->routes[0].flight[0] && t < 2000) run_ticks(app, w, &t, 1);
+        CHECK(row_shows(&hc, w, 0, 0, 1,
+                        up ? "Just took off" : "About 13 h left",
+                        TIKU_C_TEXT));
+        app->stop(w);
+        free(hc.px);
+    }
+    mhttp.routes = 0;
+    map_clear();
+}
+
 /** @brief The map's credit, its button and the list of the sources. */
 static void test_flights_credits(const char *preview_dir)
 {
@@ -4907,6 +5267,8 @@ int main(int argc, char **argv)
     test_flights_map(preview_dir);
     test_flights_zoom();
     test_flights_routes(preview_dir);
+    test_flights_list(preview_dir);
+    test_flights_time_left();
     test_flights_credits(preview_dir);
     test_settings_followed();
 

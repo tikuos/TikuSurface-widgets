@@ -62,7 +62,14 @@
 
 #define FL_W             672
 #define FL_H             446
+#define FL_WIDE_W        990     /**< Size of the expanded window */
+#define FL_WIDE_H        500
+#define FL_ROW_H         41      /**< Height of a row of the list */
+#define FL_DRAG_PX       6       /**< Movement that makes a press a drag */
 #define FL_RADIUS        174     /**< Pixels from the centre to the range */
+#define FL_FLYING_KT     100.0f  /**< Least speed that tells a time left */
+#define FL_CRUISE_KT     450.0f
+#define FL_DESCENT_FT    1500.0f /**< Feet that a flight descends a minute */
 #define FL_ZOOM_H        44
 #define FL_ZOOM_W        52      /**< Width of a zoom button */
 #define FL_LINE_H        19
@@ -74,10 +81,14 @@
 #define FL_SLOT          7u
 #define FL_GAP           2u      /**< Least units between request starts */
 #define FL_ROUTE_GAP     20u     /**< Units from a route to the next one */
+#define FL_LIST_GAP      2u      /**< The same while the list is shown */
+#define FL_LIST_ROUTES   56      /**< Rows with a route, below FL_ROUTES */
 #define FL_LIMITED_WAIT  900u    /**< Units to wait after status 429 */
 #define FL_CHECK_US      1000000LL
 #define FL_SETTLE_US     600000LL    /**< Time from a zoom to the requests */
 #define FL_SAVE_US       2400000LL   /**< Time from then to a write */
+#define FL_ROWS_US       5000000LL   /**< Time between updates of the list */
+#define FL_REFUSED_US    3000000LL   /**< Time that a refusal shows */
 #define FL_TAP_PX        16      /**< Farthest a tap may be from a mark */
 #define FL_NAMES         24      /**< Most callsigns drawn on the map */
 #define FL_FIXED         4       /**< Texts that are part of the map */
@@ -120,17 +131,24 @@ typedef struct {
     tiku_rect_t  heights;  /**< Altitude colours */
     tiku_rect_t  rain;     /**< Rain colours and the age of the frame */
     tiku_rect_t  info;     /**< Part of the map that opens the credits */
+    tiku_rect_t  grow;     /**< Button that expands the window and back */
+    tiku_rect_t  list;     /**< The aircraft, in the expanded window */
     int          cx;       /**< Position of the place on the map */
     int          cy;
 } fl_layout_t;
 
-/** @brief Place the map and, in a column on its right, the other parts. */
-static fl_layout_t fl_layout(void)
+/**
+ * @brief Place the map and, in a column on its right, the other parts. In the
+ *        expanded window the list has that side, and they are below the map.
+ */
+static fl_layout_t fl_layout(const fl_app_t *st)
 {
     fl_layout_t l;
-    int x, w;
+    int x, w, y;
 
-    l.frame = wnet_frame((tiku_rect_t){ 0, 0, FL_W, FL_H });
+    l.frame = wnet_frame((tiku_rect_t){ 0, 0,
+                                        st->wide ? st->core.win.w : FL_W,
+                                        st->wide ? st->core.win.h : FL_H });
     l.map = (tiku_rect_t){ l.frame.sub.x, l.frame.body.y + 7, FL_MAP_W,
                            FL_MAP_H };
     l.cx = l.map.x + FL_MAP_W / 2;
@@ -150,6 +168,22 @@ static fl_layout_t fl_layout(void)
     l.info = (tiku_rect_t){ l.map.x + l.map.w - FL_INFO_TAP,
                             l.map.y + l.map.h - FL_INFO_TAP, FL_INFO_TAP,
                             FL_INFO_TAP };
+    l.grow = (tiku_rect_t){ l.frame.sync_btn.x - 8 - 66, l.frame.sync_btn.y, 66,
+                            l.frame.sync_btn.h };
+    l.list = (tiku_rect_t){ 0, 0, 0, 0 };
+    if (!st->wide) return l;
+
+    l.list = (tiku_rect_t){ x, l.map.y, w,
+                            l.frame.card.y + l.frame.card.h - 9 - l.map.y };
+    y = l.map.y + l.map.h + 8;
+    l.zoom[1].x = l.map.x;
+    l.range = (tiku_rect_t){ l.map.x + FL_ZOOM_W, y, 80, FL_ZOOM_H };
+    l.zoom[0].x = l.range.x + l.range.w;
+    l.zoom[0].y = l.zoom[1].y = y;
+    x = l.zoom[0].x + FL_ZOOM_W + 14;
+    l.heights = (tiku_rect_t){ x, y, 112, 3 * FL_NOTE_H };
+    x += l.heights.w + 8;
+    l.rain = (tiku_rect_t){ x, y, l.map.x + l.map.w - x, 2 * FL_NOTE_H + 12 };
     return l;
 }
 
@@ -249,6 +283,8 @@ static int fl_load(fl_app_t *st)
     }
     st->have_geo = 0u;
     st->have_air = 0u;
+    st->listed = 0u;
+    st->scroll = 0;
     st->not_found = 0u;
     st->answered = 0u;
     st->limited = 0u;
@@ -381,6 +417,8 @@ static int fl_start(fl_app_t *st, int64_t now_us)
     return wnet_fetch_start(&st->core.fetch, url);
 }
 
+static void fl_list(fl_app_t *st);
+
 /** @brief Show the table just read and keep the choice if it is in it. */
 static void fl_show(fl_app_t *st, int64_t now_us)
 {
@@ -392,6 +430,7 @@ static void fl_show(fl_app_t *st, int64_t now_us)
     if (!fl_table_find(&st->table[st->live], st->chosen)) {
         st->chosen[0] = '\0';
     }
+    if (st->wide) fl_list(st);
 }
 
 /**
@@ -993,10 +1032,74 @@ static const fl_air_t *fl_described(const fl_app_t *st, const fl_mark_t *marks,
     return chosen ? chosen : count ? marks[0].air : NULL;
 }
 
+/*---------------------------------------------------------------------------*/
+/* LIST                                                                      */
+/*---------------------------------------------------------------------------*/
+
+/** @brief Return the farthest that the list can be scrolled, in pixels. */
+static int fl_scroll_most(const fl_app_t *st, const fl_layout_t *l)
+{
+    int most = st->listed * FL_ROW_H - l->list.h;
+
+    return most > 0 ? most : 0;
+}
+
+/** @brief Scroll the list to a position within its ends. */
+static void fl_scroll_to(fl_app_t *st, const fl_layout_t *l, int scroll)
+{
+    int most = fl_scroll_most(st, l);
+
+    st->scroll = scroll > most ? most : scroll < 0 ? 0 : scroll;
+}
+
+/**
+ * @brief List the aircraft on the map: those of the airlines and then the
+ *        others, each nearest first. The order stays until the next table or
+ *        range, so a row does not move under a finger.
+ */
+static void fl_list(fl_app_t *st)
+{
+    fl_layout_t l = fl_layout(st);
+    fl_mark_t marks[FL_ROWS];
+    unsigned count = fl_marks(st, &l, marks);
+
+    st->listed = 0u;
+    for (int others = 0; others < 2; others++) {
+        for (unsigned i = 0u; i < count; i++) {
+            if (fl_is_airline(marks[i].air->flight) == others) continue;
+            st->order[st->listed++] =
+                (uint8_t)(marks[i].air - st->table[st->live].row);
+        }
+    }
+    fl_scroll_to(st, &l, st->scroll);
+}
+
+/** @brief Return the aircraft of a row of the list. */
+static const fl_air_t *fl_listed(const fl_app_t *st, int row)
+{
+    return &st->table[st->live].row[st->order[row]];
+}
+
+/** @brief Scroll the chosen aircraft's row into the list's window. */
+static void fl_reveal(fl_app_t *st, const fl_layout_t *l)
+{
+    for (int i = 0; i < st->listed; i++) {
+        int top = i * FL_ROW_H;
+
+        if (strcmp(fl_listed(st, i)->hex, st->chosen) != 0) continue;
+        if (top < st->scroll) {
+            fl_scroll_to(st, l, top);
+        } else if (top + FL_ROW_H > st->scroll + l->list.h) {
+            fl_scroll_to(st, l, top + FL_ROW_H - l->list.h);
+        }
+        return;
+    }
+}
+
 /** @brief Return the digest of all that movement changes in the drawing. */
 static uint32_t fl_digest(const fl_app_t *st)
 {
-    fl_layout_t l = fl_layout();
+    fl_layout_t l = fl_layout(st);
     const fl_table_t *t = &st->table[st->live];
     uint32_t h = 2166136261u;
 
@@ -1362,6 +1465,96 @@ static void fl_draw_flight(tiku_surface_t *s, const fl_app_t *st,
     }
 }
 
+/** @brief Write an aircraft's altitude. */
+static void fl_height_text(const fl_air_t *a, char *out, size_t cap)
+{
+    int ft = fl_round(a->alt_ft);
+
+    if (!(a->has & FL_HAS_ALT)) {
+        snprintf(out, cap, "Altitude unknown");
+    } else if (ft >= 1000) {
+        snprintf(out, cap, "%d,%03d ft", ft / 1000, ft % 1000);
+    } else {
+        snprintf(out, cap, "%d ft", ft);
+    }
+}
+
+/** @brief Write an aircraft's distance and direction from the place. */
+static void fl_away_text(const fl_app_t *st, const fl_mark_t *m, char *out,
+                         size_t cap)
+{
+    char num[16];
+    float east, north;
+
+    fl_where(m->air, fl_since(st), &east, &north);
+    wnet_fmt_fixed(m->away, 1, num, sizeof num);
+    snprintf(out, cap, "%s nm %s", num, fl_compass(east, north));
+}
+
+/**
+ * @brief Return the minutes that an aircraft needs to the end of its route,
+ *        or -1 if that cannot be told.
+ *
+ * It is taken to go straight there at its speed, and to need a minute for
+ * each FL_DESCENT_FT of its altitude. One that is still low, with more than
+ * 200 nautical miles to go, is taken to fly at FL_CRUISE_KT or more.
+ */
+static int fl_minutes_left(const fl_app_t *st, const fl_air_t *a,
+                           const fl_route_t *route)
+{
+    float speed = a->speed_kt, left, min, east, north, wide;
+
+    if (!route || !route->from[0] || !(a->has & FL_HAS_SPEED) ||
+        speed < FL_FLYING_KT) {
+        return -1;
+    }
+    fl_where(a, fl_since(st), &east, &north);
+    north = st->lat + north / FL_NM_PER_DEG;
+    wide = cosf(0.5f * (st->lat + north) * (WSDK_PI / 180.0f));
+    east = st->lon + east / (FL_NM_PER_DEG * (wide > 0.01f ? wide : 0.01f));
+    left = fl_between(fl_spot(north, east), route->end);
+    if (left > 200.0f && speed < FL_CRUISE_KT && (a->has & FL_HAS_ALT) &&
+        a->alt_ft < 28000.0f) {
+        speed = FL_CRUISE_KT;
+    }
+    min = 60.0f * left / speed;
+    if ((a->has & FL_HAS_ALT) && min < a->alt_ft / FL_DESCENT_FT) {
+        min = a->alt_ft / FL_DESCENT_FT;
+    }
+    return fl_round(min);
+}
+
+/**
+ * @brief Write what an aircraft is doing: an emergency, the start or the end
+ *        of its flight, the time left to its destination, or its climb.
+ */
+static void fl_doing_text(const fl_app_t *st, const fl_air_t *a,
+                          const fl_route_t *route, char *out, size_t cap)
+{
+    int min = fl_minutes_left(st, a, route);
+    int known = (a->has & FL_HAS_CLIMB) != 0;
+    int up = known && a->climb >= 250.0f, down = known && a->climb <= -250.0f;
+
+    if (fl_emergency(a)) {
+        snprintf(out, cap, "Emergency, squawk %s", a->squawk);
+    } else if (min >= 0 && up &&
+               fl_between(fl_spot(a->lat, a->lon), route->start) < 40.0f) {
+        snprintf(out, cap, "Just took off");
+    } else if (min >= 0 && down && min <= 12) {
+        snprintf(out, cap, min > 0 ? "Landing in about %d min" : "Landing", min);
+    } else if (min >= 60) {
+        min = (min + 5) / 10 * 10;
+        snprintf(out, cap, min % 60 ? "About %d h %d min left"
+                                    : "About %d h left", min / 60, min % 60);
+    } else if (min > 0) {
+        if (min >= 15) min = (min + 2) / 5 * 5;
+        snprintf(out, cap, "About %d min left", min);
+    } else {
+        snprintf(out, cap, "%s", up ? "Climbing" : down ? "Descending"
+                                 : known ? "Level" : "");
+    }
+}
+
 /** @brief Describe an aircraft in at most FL_LINES lines. */
 static void fl_draw_detail(tiku_surface_t *s, const fl_app_t *st,
                            const fl_layout_t *l, const fl_mark_t *m)
@@ -1369,8 +1562,7 @@ static void fl_draw_detail(tiku_surface_t *s, const fl_app_t *st,
     const fl_air_t *a = m->air;
     const tiku_font_t *sf = wsdk_small_font();
     tiku_rgb_t quiet = tiku_dim(TIKU_C_TEXT, TIKU_C_DOC);
-    char text[64], num[16];
-    float east, north;
+    char text[64], num[32];
     int y = l->detail.y;
 
     fl_line(s, l, &y, tiku_font_bold(), fl_name(a),
@@ -1381,25 +1573,14 @@ static void fl_draw_detail(tiku_surface_t *s, const fl_app_t *st,
              a->reg[0] ? "  " : "", a->reg);
     fl_line(s, l, &y, sf, text, quiet);
 
-    fl_where(a, fl_since(st), &east, &north);
-    wnet_fmt_fixed(m->away, 1, num, sizeof num);
-    snprintf(text, sizeof text, "%s nm %s", num, fl_compass(east, north));
+    fl_away_text(st, m, text, sizeof text);
     fl_line(s, l, &y, sf, text, TIKU_C_TEXT);
 
-    if (a->has & FL_HAS_ALT) {
-        int ft = fl_round(a->alt_ft);
-        const char *trend = !(a->has & FL_HAS_CLIMB) ? ""
-                          : a->climb >= 250.0f ? ", climbing"
-                          : a->climb <= -250.0f ? ", descending" : ", level";
-        if (ft >= 1000) {
-            snprintf(text, sizeof text, "%d,%03d ft%s", ft / 1000, ft % 1000,
-                     trend);
-        } else {
-            snprintf(text, sizeof text, "%d ft%s", ft, trend);
-        }
-    } else {
-        snprintf(text, sizeof text, "Altitude unknown");
-    }
+    fl_height_text(a, num, sizeof num);
+    snprintf(text, sizeof text, "%s%s", num,
+             !(a->has & FL_HAS_ALT) || !(a->has & FL_HAS_CLIMB) ? ""
+             : a->climb >= 250.0f ? ", climbing"
+             : a->climb <= -250.0f ? ", descending" : ", level");
     fl_line(s, l, &y, sf, text, TIKU_C_TEXT);
     if (a->has & FL_HAS_SPEED) {
         snprintf(text, sizeof text, "%d kt", fl_round(a->speed_kt));
@@ -1411,6 +1592,103 @@ static void fl_draw_detail(tiku_surface_t *s, const fl_app_t *st,
                 fl_emergency(a) ? wsdk_color(TIKU_RGB(0xdc, 0x26, 0x26))
                                 : quiet);
     }
+}
+
+/** @brief Write a row's line: @p left as far as @p right leaves room. */
+static void fl_row_line(tiku_surface_t *s, tiku_rect_t r, const char *left,
+                        tiku_rgb_t ink, const char *right, tiku_rgb_t right_ink)
+{
+    const tiku_font_t *sf = wsdk_small_font();
+    int w = right[0] ? tiku_text_width(sf, right) + 10 : 0;
+    char fitted[96];
+
+    wsdk_fit_text(sf, left, r.w - w, fitted, sizeof fitted);
+    wsdk_text(s, sf, r.x, r.y, fitted, ink);
+    if (w > 0) wsdk_text_right(s, sf, r, right, right_ink);
+}
+
+/**
+ * @brief Draw a row of the list: the flight, its airline and type, and what
+ *        it is doing; below them its cities, altitude and distance.
+ */
+static void fl_draw_row(tiku_surface_t *s, const fl_app_t *st,
+                        const fl_layout_t *l, tiku_rect_t r, const fl_air_t *a,
+                        int marked, tiku_rgb_t accent)
+{
+    const tiku_font_t *bold = tiku_font_bold(), *sf = wsdk_small_font();
+    const fl_route_t *route = fl_route_find(st->routes, a->flight);
+    tiku_rgb_t quiet = tiku_dim(TIKU_C_TEXT, TIKU_C_DOC);
+    fl_mark_t m = fl_mark(st, l, a);
+    char name[48], text[96], right[96], away[32];
+    int in = r.x + 18, x;
+
+    if (marked) tiku_fill(s, r, tiku_rgb_mix(TIKU_C_DOC, accent, 40u));
+    tiku_hline(s, r.x, r.y + r.h - 1, r.w, wnet_rule());
+    tiku_fill_circle(s, r.x + 9, r.y + 11, 4, fl_colour(st, a));
+
+    wsdk_text(s, bold, in, r.y + 11 - bold->height / 2, fl_name(a),
+              TIKU_C_TEXT);
+    x = in + tiku_text_width(bold, fl_name(a)) + 10;
+    (void)fl_airline(a->flight, name, sizeof name);
+    snprintf(text, sizeof text, "%s%s%s", name,
+             name[0] && a->type[0] ? ", " : "", a->type);
+    fl_doing_text(st, a, route, right, sizeof right);
+    fl_row_line(s, (tiku_rect_t){ x, r.y + 11 - sf->height / 2,
+                                  r.x + r.w - 6 - x, sf->height },
+                text, TIKU_C_TEXT, right,
+                fl_emergency(a) ? wsdk_color(TIKU_RGB(0xdc, 0x26, 0x26))
+                                : TIKU_C_TEXT);
+
+    if (!fl_is_airline(a->flight)) {
+        snprintf(text, sizeof text, "%s", a->reg);
+    } else if (route && route->from[0]) {
+        snprintf(text, sizeof text, "%s to %s", route->from, route->to);
+    } else {
+        snprintf(text, sizeof text, "%s", fl_route_text(st, route));
+    }
+    fl_height_text(a, name, sizeof name);
+    fl_away_text(st, &m, away, sizeof away);
+    snprintf(right, sizeof right, "%s, %s", name, away);
+    fl_row_line(s, (tiku_rect_t){ in, r.y + 29 - sf->height / 2,
+                                  r.x + r.w - 6 - in, sf->height },
+                text, route && route->from[0] ? TIKU_C_TEXT : quiet, right,
+                quiet);
+}
+
+/** @brief Draw the rows of the list in its window, and where it is
+ *         scrolled to if it has more. */
+static void fl_draw_list(tiku_surface_t *s, const fl_app_t *st,
+                         const fl_layout_t *l, const fl_air_t *described,
+                         tiku_rgb_t accent)
+{
+    tiku_rect_t r = l->list;
+    int all = st->listed * FL_ROW_H;
+
+    tiku_clip_set(s, r);
+    if (s->clip.w > 0 && s->clip.h > 0) {
+        if (st->listed == 0u) {
+            wsdk_text(s, wsdk_small_font(), r.x, r.y + 4,
+                      st->have_air ? "No aircraft on the map"
+                                   : "No aircraft loaded",
+                      tiku_dim(TIKU_C_TEXT, TIKU_C_DOC));
+        }
+        for (int i = st->scroll / FL_ROW_H; i * FL_ROW_H < all; i++) {
+            const fl_air_t *a = fl_listed(st, i);
+            tiku_rect_t row = { r.x, r.y + i * FL_ROW_H - st->scroll,
+                                r.w - 8, FL_ROW_H };
+
+            if (row.y >= r.y + r.h) break;
+            fl_draw_row(s, st, l, row, a, a == described, accent);
+        }
+        if (all > r.h) {
+            int len = r.h * r.h / all;
+
+            tiku_fill(s, (tiku_rect_t){ r.x + r.w - 4,
+                                        r.y + st->scroll * r.h / all, 4, len },
+                      tiku_rgb_mix(TIKU_C_DOC, accent, 110u));
+        }
+    }
+    tiku_clip_reset(s);
 }
 
 /** @brief Draw the colours of altitude and rain. */
@@ -1479,6 +1757,12 @@ static void fl_draw_credits(tiku_surface_t *s, const fl_app_t *st,
     }
 }
 
+/** @brief Return whether the desktop lets the widget change its size. */
+static int fl_can_grow(const fl_app_t *st)
+{
+    return st->core.win.services->resize != NULL;
+}
+
 /** @brief Return whether a zoom button leads to another range: the first to
  *         a closer one, the second to a farther one. */
 static int fl_can_zoom(const fl_app_t *st, int button)
@@ -1541,30 +1825,59 @@ static void fl_draw_view(tiku_surface_t *s, fl_app_t *st, const fl_layout_t *l,
     tiku_clip_reset(s);
 }
 
-/** @brief Draw the map and the column beside it. */
+/** @brief Take the window's size, which the desktop may change too. */
+static void fl_follow_size(fl_app_t *st, int w, int h)
+{
+    uint8_t wide = w >= FL_WIDE_W && h >= FL_WIDE_H;
+
+    st->core.win.w = w;
+    st->core.win.h = h;
+    if (wide == st->wide) return;
+    st->wide = wide;
+    st->row_pressed = st->dragging = 0u;
+    st->scroll = 0;
+    if (wide) {
+        fl_layout_t l = fl_layout(st);
+
+        fl_list(st);
+        fl_reveal(st, &l);
+    }
+}
+
+/** @brief Draw the map and the parts beside and below it. */
 static void fl_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 {
     fl_app_t *st = ctx;
-    fl_layout_t l = fl_layout();
+    fl_layout_t l;
     fl_mark_t marks[FL_ROWS];
-    unsigned count = fl_marks(st, &l, marks);
+    unsigned count;
     const fl_table_t *t = &st->table[st->live];
-    const fl_air_t *described = fl_described(st, marks, count);
+    const fl_air_t *described;
     tiku_rgb_t accent = wsdk_color(TIKU_RGB(0x0e, 0x74, 0x90));
     char badge[12];
 
     (void)id;
+    fl_follow_size(st, s->w, s->h);
+    l = fl_layout(st);
+    count = fl_marks(st, &l, marks);
+    described = fl_described(st, marks, count);
     snprintf(badge, sizeof badge, "%u%s", count,
              fl_table_short(t, fl_reach(st)) ? "+" : "");
     wnet_paint_frame(s, &l.frame, (tiku_rect_t){ 0, 0, s->w, s->h }, "Flights",
                      st->have_air ? badge : NULL, accent, fl_caption(st),
                      st->core.status, st->core.sync_pressed);
+    if (fl_can_grow(st)) {
+        tiku_ui_button(s, l.grow, st->wide ? "Shrink" : "Expand",
+                       st->grow_pressed ? TIKU_S_PRESSED : 0u);
+    }
     fl_draw_view(s, st, &l, marks, count, accent);
     tiku_frame(s, l.map, tiku_rgb_mix(TIKU_C_DOC, accent, 110u));
     fl_draw_legend(s, st, &l);
     fl_draw_zoom(s, st, &l);
 
-    if (described) {
+    if (st->wide) {
+        fl_draw_list(s, st, &l, described, accent);
+    } else if (described) {
         fl_mark_t m = fl_mark(st, &l, described);
         fl_draw_detail(s, st, &l, &m);
     } else {
@@ -1579,27 +1892,38 @@ static void fl_paint(void *ctx, uint32_t id, tiku_surface_t *s)
 /* ROUTE REQUESTS                                                            */
 /*---------------------------------------------------------------------------*/
 
+/** @brief Return whether an aircraft's flight has a route to be read. */
+static int fl_route_missing(const fl_app_t *st, const fl_air_t *a,
+                            int64_t now_us)
+{
+    const fl_route_t *route;
+
+    if (!fl_is_airline(a->flight)) return 0;
+    route = fl_route_find(st->routes, a->flight);
+    return !route || WNET_UNITS(now_us) - route->read >= FL_ROUTE_AGE;
+}
+
 /**
- * @brief Return the aircraft that is described if the route of its flight is
- *        to be requested now, or NULL.
+ * @brief Return the aircraft whose flight's route is to be requested now, or
+ *        NULL: the one described, and with the list FL_LIST_ROUTES rows from
+ *        the first one in sight, going on at the top after the last.
  */
 static const fl_air_t *fl_route_wanted(fl_app_t *st, int64_t now_us)
 {
     const fl_air_t *a;
-    const fl_route_t *route;
+    int rows = st->listed < FL_LIST_ROUTES ? st->listed : FL_LIST_ROUTES;
 
     if (!st->route_sched.armed) wnet_sched_now(&st->route_sched, now_us);
     if (!st->have_air || !wnet_sched_due(&st->route_sched, now_us)) return NULL;
     {
-        fl_layout_t l = fl_layout();
+        fl_layout_t l = fl_layout(st);
         fl_mark_t marks[FL_ROWS];
         a = fl_described(st, marks, fl_marks(st, &l, marks));
     }
-    if (a && fl_is_airline(a->flight)) {
-        route = fl_route_find(st->routes, a->flight);
-        if (!route || WNET_UNITS(now_us) - route->read >= FL_ROUTE_AGE) {
-            return a;
-        }
+    if (a && fl_route_missing(st, a, now_us)) return a;
+    for (int i = 0; st->wide && i < rows; i++) {
+        a = fl_listed(st, (st->scroll / FL_ROW_H + i) % st->listed);
+        if (fl_route_missing(st, a, now_us)) return a;
     }
     st->route_sched.due = WNET_UNITS(now_us) + 1u;
     return NULL;
@@ -1623,6 +1947,15 @@ static void fl_route_start(fl_app_t *st, const fl_air_t *a, int64_t now_us)
     }
 }
 
+/** @brief Redraw the list alone. */
+static void fl_redraw_list(fl_app_t *st, int64_t now_us)
+{
+    fl_layout_t l = fl_layout(st);
+
+    st->listed_us = now_us;
+    wsdk_redraw_part(&st->core.win, l.list);
+}
+
 /**
  * @brief Keep the route received. The service has no file, status 404, for a
  *        flight that it does not know, which is kept as unknown.
@@ -1641,9 +1974,11 @@ static void fl_route_done(fl_app_t *st, int ok, unsigned status,
         }
         st->route.read = WNET_UNITS(now_us);
         fl_route_keep(st->routes, &st->route);
-        wnet_sched_ok(&st->route_sched, now_us, FL_ROUTE_GAP);
+        wnet_sched_ok(&st->route_sched, now_us,
+                      st->wide ? FL_LIST_GAP : FL_ROUTE_GAP);
     }
-    wsdk_redraw(&st->core.win);
+    if (st->wide) fl_redraw_list(st, now_us);
+    else wsdk_redraw(&st->core.win);
 }
 
 /*---------------------------------------------------------------------------*/
@@ -1659,6 +1994,7 @@ static void fl_set_range(fl_app_t *st, unsigned range)
     st->range = (uint8_t)range;
     st->range_unsaved = 1u;
     st->settled_us = st->core.last_poll_us + FL_SETTLE_US;
+    if (st->wide) fl_list(st);
     fl_map_show(st, st->core.last_poll_us);
     if (st->have_air && fl_need_nm(st) > st->loaded_nm && !st->limited &&
         st->source != FL_SRC_URL) {
@@ -1700,6 +2036,7 @@ static void fl_tap(fl_app_t *st, const fl_layout_t *l, int x, int y)
         st->credit_end = st->core.last_poll_us + FL_LIST_US;
     } else {
         fl_choose(st, l, x, y);
+        if (st->wide) fl_reveal(st, l);
         if (!st->route_sched.failed) {
             wnet_sched_now(&st->route_sched, st->core.last_poll_us);
         }
@@ -1721,11 +2058,76 @@ static void fl_redraw_button(fl_app_t *st, const fl_layout_t *l, int button)
     wsdk_redraw_part(&st->core.win, l->zoom[button]);
 }
 
+/** @brief Expand the window, or give it its first size again. */
+static void fl_grow(fl_app_t *st)
+{
+    const tiku_app_services_t *v = st->core.win.services;
+
+    if (v->resize(v->ctx, st->core.win.win_id, st->wide ? FL_W : FL_WIDE_W,
+                  st->wide ? FL_H : FL_WIDE_H) != 0) {
+        st->refused_us = st->core.last_poll_us + FL_REFUSED_US;
+    } else if (!st->route_sched.failed) {
+        wnet_sched_now(&st->route_sched, st->core.last_poll_us);
+    }
+    wsdk_redraw(&st->core.win);
+}
+
+/** @brief Follow a press on the button that expands the window. */
+static void fl_grow_event(fl_app_t *st, const fl_layout_t *l,
+                          const tiku_event_t *ev)
+{
+    uint8_t held = st->grow_pressed;
+    int in = wsdk_pt_in(tiku_inset(l->grow, -4), ev->x, ev->y);
+
+    if (ev->type == TIKU_EVENT_POINTER_DOWN && ev->button == 1u) {
+        st->grow_pressed = (uint8_t)(in && fl_can_grow(st));
+    } else if (ev->type == TIKU_EVENT_POINTER_UP ||
+               ev->type == TIKU_EVENT_DEACTIVATED) {
+        st->grow_pressed = 0u;
+    }
+    if (st->grow_pressed != held) wsdk_redraw_part(&st->core.win, l->grow);
+    if (held && in && ev->type == TIKU_EVENT_POINTER_UP) fl_grow(st);
+}
+
+/** @brief Scroll the list with the pointer, or choose the row tapped. */
+static void fl_list_event(fl_app_t *st, const fl_layout_t *l,
+                          const tiku_event_t *ev)
+{
+    int moved = ev->y - st->press_y, was = st->scroll;
+
+    if (ev->type == TIKU_EVENT_POINTER_DOWN && ev->button == 1u) {
+        st->dragging = 0u;
+        st->row_pressed = (uint8_t)wsdk_pt_in(l->list, ev->x, ev->y);
+        st->press_y = ev->y;
+        st->press_scroll = st->scroll;
+    } else if (ev->type == TIKU_EVENT_POINTER_MOVE) {
+        if (st->row_pressed && (moved > FL_DRAG_PX || moved < -FL_DRAG_PX)) {
+            st->row_pressed = 0u;
+            st->dragging = 1u;
+        }
+        if (st->dragging) fl_scroll_to(st, l, st->press_scroll - moved);
+    } else if (ev->type == TIKU_EVENT_WHEEL &&
+               wsdk_pt_in(l->list, ev->x, ev->y)) {
+        fl_scroll_to(st, l, st->scroll - ev->dy * FL_ROW_H);
+    } else if (ev->type == TIKU_EVENT_POINTER_UP) {
+        int row = (ev->y - l->list.y + st->scroll) / FL_ROW_H;
+
+        if (st->row_pressed && row < st->listed) {
+            memcpy(st->chosen, fl_listed(st, row)->hex, sizeof st->chosen);
+            wsdk_redraw(&st->core.win);
+        }
+        st->row_pressed = st->dragging = 0u;
+    } else if (ev->type == TIKU_EVENT_DEACTIVATED) {
+        st->row_pressed = st->dragging = 0u;
+    }
+    if (st->scroll != was) fl_redraw_list(st, st->core.last_poll_us);
+}
+
 /** @brief Act on a press released where it began. */
 static int fl_event(void *state, const tiku_event_t *ev)
 {
     fl_app_t *st = state;
-    fl_layout_t l = fl_layout();
+    fl_layout_t l = fl_layout(st);
     uint8_t held = st->core.sync_pressed;
     int synced;
 
@@ -1741,6 +2143,7 @@ static int fl_event(void *state, const tiku_event_t *ev)
         wnet_sched_now(&st->route_sched, st->core.last_poll_us);
         wnet_sched_now(&st->core.sched, st->core.last_poll_us);
     }
+    if (st->wide) fl_list_event(st, &l, ev);
     if (ev->type == TIKU_EVENT_POINTER_DOWN && ev->button == 1u) {
         st->pressed = (int8_t)fl_zoom_hit(st, &l, ev->x, ev->y);
         st->map_pressed = (uint8_t)wsdk_pt_in(l.map, ev->x, ev->y);
@@ -1767,10 +2170,12 @@ static int fl_event(void *state, const tiku_event_t *ev)
         if (button >= 0) fl_redraw_button(st, &l, button);
         st->map_pressed = 0u;
     }
+    fl_grow_event(st, &l, ev);
     return 0;
 }
 
-/** @brief Redraw if a mark has moved by a pixel since it was drawn. */
+/** @brief Redraw if a mark has moved by a pixel since it was drawn: all, or
+ *         in the expanded window the map, and the list at times. */
 static void fl_follow(fl_app_t *st, int64_t now_us)
 {
     uint32_t digest;
@@ -1782,7 +2187,16 @@ static void fl_follow(fl_app_t *st, int64_t now_us)
     digest = fl_digest(st);
     if (digest != st->drawn) {
         st->drawn = digest;
-        wsdk_redraw(&st->core.win);
+        if (st->wide) {
+            fl_layout_t l = fl_layout(st);
+
+            wsdk_redraw_part(&st->core.win, l.map);
+            if (now_us - st->listed_us >= FL_ROWS_US) {
+                fl_redraw_list(st, now_us);
+            }
+        } else {
+            wsdk_redraw(&st->core.win);
+        }
     }
 }
 
@@ -1909,6 +2323,10 @@ static void fl_tick(void *state, int64_t now_us)
     if (c->fetch.id == 0u) fl_request(st, now_us);
     fl_put_away(st, now_us);
     fl_credit(st, now_us);
+    if (st->refused_us != 0 && now_us >= st->refused_us) {
+        st->refused_us = 0;
+        wsdk_redraw(&c->win);
+    }
     fl_follow(st, now_us);
     wnet_core_caption(c, now_us);
 }

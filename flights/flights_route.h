@@ -28,7 +28,7 @@
 /*---------------------------------------------------------------------------*/
 
 #define FL_ROUTE_URL      "https://vrs-standing-data.adsb.lol/routes"
-#define FL_ROUTES         32       /**< Routes kept */
+#define FL_ROUTES         64       /**< Routes kept */
 #define FL_ROUTE_AGE      3600u    /**< Schedule units that a route is used */
 #define FL_ROUTE_STOPS    12       /**< Most airports read of one route */
 #define FL_EARTH_NM       3440.1f  /**< Mean radius of the Earth */
@@ -37,18 +37,20 @@
 /* TYPES                                                                     */
 /*---------------------------------------------------------------------------*/
 
-/** @brief Where a flight comes from and goes to. */
-typedef struct {
-    char     flight[9];    /**< Callsign, empty in an unused entry */
-    char     from[40];     /**< City, empty if the route is not known */
-    char     to[40];
-    uint32_t read;         /**< Schedule units when the reply came */
-} fl_route_t;
-
 /** @brief A position on the Earth, as a vector of length one. */
 typedef struct {
     float x, y, z;
 } fl_spot_t;
+
+/** @brief Where a flight comes from and goes to. */
+typedef struct {
+    char      flight[9];   /**< Callsign, empty in an unused entry */
+    char      from[40];    /**< City, empty if the route is not known */
+    char      to[40];
+    uint32_t  read;        /**< Schedule units when the reply came */
+    fl_spot_t start;       /**< Airports of the two cities */
+    fl_spot_t end;
+} fl_route_t;
 
 /*---------------------------------------------------------------------------*/
 /* CALLSIGNS                                                                 */
@@ -276,6 +278,8 @@ static inline int fl_route_read(const char *body, float lat, float lon,
                 found = 1;
                 memcpy(route->from, city[(i - 1) & 1], sizeof route->from);
                 memcpy(route->to, city[i & 1], sizeof route->to);
+                route->start = last;
+                route->end = spot;
             }
         }
         last = spot;

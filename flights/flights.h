@@ -220,6 +220,18 @@ typedef struct {
     float       route_track;   /**< Its track, or -1 if unknown */
     fl_route_t  routes[FL_ROUTES];
 
+    uint8_t     wide;          /**< The window was last drawn expanded */
+    uint8_t     grow_pressed;  /**< The button that expands it is pressed */
+    uint16_t    listed;        /**< Aircraft in the list */
+    uint8_t     order[FL_ROWS];  /**< Their rows in the table shown */
+    uint8_t     row_pressed;   /**< The list is pressed, and not yet moved */
+    uint8_t     dragging;      /**< The list follows the pointer */
+    int         press_y;       /**< Where the press began */
+    int         press_scroll;  /**< Scroll at that time */
+    int         scroll;        /**< Pixels of the list above its window */
+    int64_t     refused_us;    /**< Tick time until which "no room" shows */
+    int64_t     listed_us;     /**< Tick time when the list was last drawn */
+
     uint8_t     credit;        /**< fl_credit_t */
     uint8_t     credited;      /**< The map's source has been shown */
     int64_t     credit_end;    /**< Tick time when the credit is folded */
@@ -709,6 +721,7 @@ static inline int fl_rain_drawn(const fl_app_t *st)
 /** @brief Return the place's name, or why it has no aircraft. */
 static inline const char *fl_caption(const fl_app_t *st)
 {
+    if (st->refused_us != 0) return "No room here to expand";
     if (st->source == FL_SRC_BAD) return "Unknown source, search or map";
     if (!st->have_geo) {
         if (st->kind == FL_PLACE_BARE) {

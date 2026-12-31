@@ -97,6 +97,23 @@ The button at the lower right of the map, an i in a circle, lists the sources
 of the map, the aircraft, the routes, the rain and the place. The list closes
 at the next tap on the map, or after 15 seconds.
 
+Expand gives the widget a window of 990 by 500 pixels in the middle of the
+screen, and Shrink gives it its size and place back. A desktop without that
+much room leaves it as it is, and the widget says so. The expanded window
+lists the aircraft on the map: those with an airline's callsign and then the
+others, each nearest first. A row has the callsign, the airline, the type, the
+cities, the altitude, and the distance and direction from the place. A drag
+scrolls the list, and a tap on a row or on the map chooses an aircraft in both.
+The order changes when the aircraft are read again or the range changes.
+
+A row also tells what the flight is doing: an emergency code, that it just
+took off, the time left to its destination, or whether it climbs, descends or
+is level. The time left is an estimate. It takes the straight line to the
+destination at the reported speed, at 450 knots or more for a flight below
+28,000 feet with over 200 nautical miles to go, and at least a minute for
+each 1,500 feet of altitude. The sources have no timetables, so the list does
+not say whether a flight is late.
+
 The ground is a street map from
 [OpenStreetMap](https://www.openstreetmap.org/copyright), in eight colours
 that follow the theme. Over it lies the rain radar of
@@ -179,7 +196,9 @@ the 600 airlines with the most routes. The cities come from the
 [standing data](https://github.com/vradarserver/standing-data) of Virtual
 Radar Server, CC0 1.0, which adsb.lol serves as one file for each callsign.
 The widget requests the file of the aircraft that is described, with its
-callsign and no place, and keeps the last 32 routes for an hour. A route with
+callsign and no place, and keeps the last 64 routes for an hour. While the
+list is shown it also requests those of 56 rows, one after another, from the
+first row in sight. A route with
 more than two airports is shown as the part that fits the aircraft's
 position and track. The line says "Route unknown" for a flight without a file
 and for one whose position is too far from its route. A callsign without an

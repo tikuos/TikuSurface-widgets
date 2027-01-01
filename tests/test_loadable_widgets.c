@@ -1064,6 +1064,7 @@ typedef struct {
     tiku_rect_t    part;        /**< Part drawn last, empty after a whole one */
     int            resizes;
     int            no_room;     /**< Refuse to change the size */
+    int            rings;
 } w_host_t;
 
 /** @brief Retain a widget's paint callback and create the test window. */
@@ -1400,6 +1401,37 @@ static void test_generic_widget(const tiku_app_descriptor_t *app,
 
     app->stop(state);
     free(hc.px);
+}
+
+/** @brief Count a ring in the window state of its context. */
+static void wh_ring(void *ctx) { ((w_host_t *)ctx)->rings++; }
+
+/** @brief Run a countdown of @p secs seconds, started at (@p x, @p y),
+ *         from the right or the bottom when negative, to its end: one ring, in the tick that reaches it, and none from a
+ *         host without ring(). */
+static void test_ring(const tiku_app_descriptor_t *app, int x, int y, int secs)
+{
+    for (int with = 0; with < 2; with++) {
+        w_host_t hc;
+        tiku_app_services_t svcs;
+        void *state = NULL;
+        int64_t t = 1000000;
+
+        init_host(&hc, &svcs);
+        if (with) svcs.ring = wh_ring;
+        CHECK(app->start(&state, &svcs) == 0);
+        send_click(app, state, x < 0 ? hc.surf.w + x : x,
+                   y < 0 ? hc.surf.h + y : y);
+        app->tick(state, t);
+        for (int i = 1; i < secs; i++) app->tick(state, t += 1000000);
+        CHECK(hc.rings == 0);
+        app->tick(state, t += 1000000);
+        CHECK(hc.rings == with);
+        for (int i = 0; i < 5; i++) app->tick(state, t += 1000000);
+        CHECK(hc.rings == with);
+        app->stop(state);
+        free(hc.px);
+    }
 }
 
 /*---------------------------------------------------------------------------*/
@@ -5606,6 +5638,8 @@ int main(int argc, char **argv)
     test_generic_widget(&widget_worldclock_app, "worldclock", 0, preview_dir);
     test_generic_widget(&widget_pomodoro_app,   "pomodoro",   0, preview_dir);
     test_generic_widget(&widget_timer_app,      "timer",      0, preview_dir);
+    test_ring(&widget_pomodoro_app, 50, -25, 25 * 60);
+    test_ring(&widget_timer_app, -90, 58, 180);
     test_generic_widget(&widget_stopwatch_app,  "stopwatch",  0, preview_dir);
     test_generic_widget(&widget_todo_app,       "todo",       0, preview_dir);
     test_generic_widget(&widget_counter_app,    "counter",    0, preview_dir);

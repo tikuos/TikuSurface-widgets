@@ -158,6 +158,15 @@ static inline void wsdk_redraw_part(wsdk_win_t *w, tiku_rect_t r)
                              w->frame->w, w->frame->h);
 }
 
+/** @brief Call the person: a time they set has passed. A host without
+ *         ring() stays silent. */
+static inline void wsdk_ring(const wsdk_win_t *w)
+{
+    if (w && w->services && w->services->ring) {
+        w->services->ring(w->services->ctx);
+    }
+}
+
 /** @brief Free the local frame and invalidate the window ID. */
 static inline void wsdk_close(wsdk_win_t *w)
 {

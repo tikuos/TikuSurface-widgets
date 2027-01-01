@@ -215,8 +215,13 @@ static void tmr_tick(void *state, int64_t now_us)
             sec++;
         }
         if (sl->acc_us >= 1000000) sl->acc_us = 0;
-        if (sec >= sl->rem_sec) { sl->rem_sec = 0; sl->state = 3; }
-        else sl->rem_sec -= sec;
+        if (sec >= sl->rem_sec) {
+            sl->rem_sec = 0;
+            sl->state = 3;
+            wsdk_ring(&st->win);
+        } else {
+            sl->rem_sec -= sec;
+        }
         changed = 1;
     }
     if (changed) wsdk_redraw(&st->win);

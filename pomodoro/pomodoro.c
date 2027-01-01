@@ -217,6 +217,7 @@ static void pomo_tick(void *state, int64_t now_us)
         st->rem_sec = 0;
         st->state = 3;
         if (st->mode == 0 && st->completed < 999) st->completed++;
+        wsdk_ring(&st->win);
     } else {
         st->rem_sec -= elapsed;
     }
